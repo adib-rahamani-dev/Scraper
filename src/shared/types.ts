@@ -154,3 +154,12 @@ export type DashboardData = {
   sourceCounts: Array<{ source: string; count: number }>;
   dailyCounts: Array<{ day: string; count: number }>;
 };
+
+export interface RateLimitConfig {
+  crawlDelayMs: number;
+  maxConcurrency: number;
+  maxPagesPerJob: number;
+  browserIntervalMs: number;
+  maxLoginAttempts: number;
+  lockoutMinutes: number;
+}

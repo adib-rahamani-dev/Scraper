@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { BuiltInSourceId, Lead, SourceId } from '../shared/types.js';
 import { cancelRun, runNow, startRun } from './crawler.js';
-import { db, createCampaign, createProject, createRun, dashboard, getCampaign, getProject, getRun, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, updateLeadStatus } from './db.js';
+import { db, createCampaign, createProject, createRun, dashboard, getCampaign, getProject, getRateLimitConfig, getRun, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, saveRateLimitConfig, updateLeadStatus } from './db.js';
 import { validatePublicUrl } from './policy.js';
 import { buildSourceSearchUrl, normalizeCity, normalizeTopic, sourceCatalog, sourceSearchPlan } from './source-catalog.js';
 import { iranCities, provinces } from '../shared/iran-geography.js';
@@ -24,6 +24,7 @@ import { ensureBusinessContactSchema, enrichBusinessLeads, saveBusinessContact, 
 import { databaseBackup } from './local-backup.js';
 import { filterExportLeads } from './lead-query.js';
 import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
+import { setConfiguredBrowserInterval } from '../shared/browser-rate-limit.js';
 
 const app = express();
 let stopDesktop=()=>{};
@@ -78,6 +79,7 @@ function isAuthenticated(request: express.Request): boolean {
 const failedLoginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(ip: string): boolean {
+  const config = getRateLimitConfig();
   const now = Date.now();
   const entry = failedLoginAttempts.get(ip);
   if (!entry) return true;
@@ -85,14 +87,15 @@ function checkRateLimit(ip: string): boolean {
     failedLoginAttempts.delete(ip);
     return true;
   }
-  return entry.count < 5;
+  return entry.count < config.maxLoginAttempts;
 }
 
 function recordFailedAttempt(ip: string): void {
+  const config = getRateLimitConfig();
   const now = Date.now();
   const entry = failedLoginAttempts.get(ip);
   if (!entry || now > entry.resetAt) {
-    failedLoginAttempts.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+    failedLoginAttempts.set(ip, { count: 1, resetAt: now + config.lockoutMinutes * 60 * 1000 });
   } else {
     entry.count++;
   }
@@ -169,6 +172,16 @@ app.post('/api/auth/logout', (_request, response) => {
 });
 
 app.get('/api/dashboard', (_request, response) => response.json(dashboard()));
+app.get('/api/settings/rate-limit', (_request, response) => response.json(getRateLimitConfig()));
+app.post('/api/settings/rate-limit', (request, response) => {
+  try {
+    const updated = saveRateLimitConfig(request.body ?? {});
+    setConfiguredBrowserInterval(updated.browserIntervalMs);
+    response.json({ ok: true, config: updated });
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'تنظیمات نامعتبر است.' });
+  }
+});
 app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.6.0'}));
 app.get('/api/business-contacts', (request,response)=>response.json(listBusinessContacts(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')})));
 app.post('/api/business-contacts',(request,response)=>{
@@ -256,9 +269,10 @@ app.post('/api/campaigns/topic', async (request, response) => {
     const requested = Array.isArray(body.sources) ? body.sources.map(String) : [...allowed];
     const sourceIds = [...new Set(requested.filter((source): source is BuiltInSourceId => allowed.has(source as BuiltInSourceId)))];
     if (!sourceIds.length) return response.status(400).json({ error: 'منبع خودکار عمومی انتخاب نشده؛ برای دیوار، شیپور و نقشه‌ها از مرورگر استفاده کن.' });
-    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 100, Number(body.maxPages ?? (isVercel ? 7 : 40))));
+    const config = getRateLimitConfig();
+    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 100, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
     const campaign = createCampaign({ topic, city, region: String(body.region ?? '').trim().slice(0, 80), sources: sourceIds });
-    const defaultDelay = Math.max(5_000, Math.min(30_000, Number(body.delayMs ?? 10_000)));
+    const defaultDelay = Math.max(1_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
     const projects = sourceIds.map((sourceId) => {
       const source = sourceCatalog.find((item) => item.id === sourceId)!;
       const targetUrl = validatePublicUrl(buildSourceSearchUrl(sourceId, topic, city)).toString();
@@ -316,8 +330,9 @@ app.post('/api/projects', async (request, response) => {
     const allowedSources: SourceId[] = ['auto', 'divar', 'sheypoor', 'iran-tejarat', 'niyazban', 'niaz', 'generic'];
     const source = allowedSources.includes(body.source as SourceId) ? body.source as SourceId : 'auto';
     const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 12) : String(body.keywords ?? '').split(/[،,]/).map((item) => item.trim()).filter(Boolean).slice(0, 12);
-    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 200, Number(body.maxPages ?? (isVercel ? 7 : 25))));
-    const delayMs = Math.max(5_000, Math.min(30_000, Number(body.delayMs ?? 10_000)));
+    const config = getRateLimitConfig();
+    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 200, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
+    const delayMs = Math.max(1_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
     const project = createProject({ name, targetUrl, source, city: String(body.city ?? '').trim().slice(0, 80), keywords, maxPages, delayMs });
     await persistDatabase();
     response.status(201).json(project);

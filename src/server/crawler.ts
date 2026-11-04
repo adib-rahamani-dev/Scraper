@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { extractPage, scoreLead } from './extractor.js';
-import { getProject, getRun, insertLead, setProjectStatus, updateRun } from './db.js';
+import { getProject, getRateLimitConfig, getRun, insertLead, setProjectStatus, updateRun } from './db.js';
 import { isBrowserOnlySourceUrl, isSafeCrawlPath, isSameSite, validatePublicUrl } from './policy.js';
 import { resolveAdapter } from './adapters.js';
 
@@ -147,7 +147,8 @@ export async function runNow(runId: number): Promise<void> {
 }
 
 function pumpQueue(): void {
-  while (activeJobs.size < maxConcurrentJobs && pendingJobs.length) {
+  const concurrency = getRateLimitConfig().maxConcurrency;
+  while (activeJobs.size < concurrency && pendingJobs.length) {
     const runId = pendingJobs.shift()!;
     const controller = new AbortController();
     activeJobs.set(runId, controller);
@@ -230,7 +231,8 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
       }
       const progress = Math.min(96, Math.max(5, Math.round((pagesScanned / project.maxPages) * 100)));
       updateRun(runId, { pagesScanned, leadsFound, duplicatesSkipped, blockedPages, progress, message: `بررسی ${pagesScanned} صفحه • ${leadsFound} سرنخ تازه` });
-      if (queue.length && pagesScanned < project.maxPages) await wait(Math.max(5_000, project.delayMs) + Math.floor(Math.random() * 3_001), signal);
+      const liveDelay = getRateLimitConfig().crawlDelayMs;
+      if (queue.length && pagesScanned < project.maxPages) await wait(Math.max(liveDelay, project.delayMs) + Math.floor(Math.random() * 2_001), signal);
     }
     if (pagesScanned === 0) throw new Error(lastPageError ? `هیچ صفحه‌ای دریافت نشد — ${lastPageError}` : 'هیچ صفحه‌ای برای بررسی در دسترس نبود');
     updateRun(runId, { status: 'completed', progress: 100, pagesScanned, leadsFound, duplicatesSkipped, blockedPages, finishedAt: new Date().toISOString(), message: leadsFound ? 'خزش با موفقیت تکمیل شد' : 'اجرا کامل شد؛ در HTML عمومی این منبع شماره‌ای دیده نشد' });

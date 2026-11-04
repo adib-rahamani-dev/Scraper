@@ -3,8 +3,8 @@ import {
   Activity, AlertTriangle, ArrowUpLeft, BadgeCheck, BarChart3, BriefcaseBusiness,
   Check, ChevronDown, CircleHelp, Copy, Database, Download, ExternalLink, Eye,
   FileSpreadsheet, Filter, Gauge, Globe2, LayoutDashboard, ListFilter, LoaderCircle,
-  MapPin, Menu, MoreHorizontal, Pause, Phone, Play, Plus, Radar, RefreshCw, Search, Settings,
-  ShieldCheck, Sparkles, Target, TimerReset, Users, X, Zap,
+  MapPin, Menu, Moon, MoreHorizontal, Pause, Phone, Play, Plus, Radar, RefreshCw, Search, Settings,
+  ShieldCheck, Sparkles, Sun, Target, TimerReset, Users, X, Zap,
 } from 'lucide-react';
 import type { BuiltInSourceId, Campaign, DashboardData, Lead, Project, Run, SourceCatalogItem, SourceId, TopicCampaignResult } from '../shared/types';
 import CloudCaptureView from './CloudCaptureView';
@@ -14,6 +14,7 @@ import CombinedExportControl from './CombinedExportControl';
 import LeadBankCleanup from './LeadBankCleanup';
 import BusinessContactsView from './BusinessContactsView';
 import DesktopUpdateControl from './DesktopUpdateControl';
+import RateLimitControl from './RateLimitControl';
 import Overview from './Overview';
 import ExtensionSetup from './ExtensionSetup';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
@@ -77,6 +78,23 @@ export default function App() {
   const [selectedCampaignId, setSelectedCampaignId] = useState<number | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [loginPassword, setLoginPassword] = useState('');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    return (localStorage.getItem('lead_radar_theme') as 'dark' | 'light') || 'dark';
+  });
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    localStorage.setItem('lead_radar_theme', next);
+    document.documentElement.setAttribute('data-theme', next);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#f8fafc' : '#0b0f17');
+  };
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -247,6 +265,7 @@ export default function App() {
           <form className="searchbox" role="search" onSubmit={event => { event.preventDefault(); handleNavigate('leads'); }}><Search size={19} /><input aria-label="جستجو در بانک سرنخ‌های عمومی" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="جستجو در بانک؛ عنوان، شماره یا شهر…" />{globalSearch && <button type="button" className="search-clear" aria-label="پاک‌کردن جستجو" onClick={() => setGlobalSearch('')}><X size={16}/></button>}</form>
           <div className="topbar-actions">
             <div className={`live-pill ${loadError ? 'offline' : ''}`} title={loadError || (refreshedAt ? `آخرین به‌روزرسانی: ${faDate(refreshedAt)}` : 'در حال بررسی ارتباط محلی')}><i />{loadError ? 'ارتباط محلی قطع است' : dashboard ? 'دادهٔ محلی متصل' : 'در حال اتصال…'}</div>
+            <button type="button" className="icon-btn theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'تغییر به حالت روشن' : 'تغییر به حالت تاریک'} aria-label="تغییر تم رنگی">{theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
             <button className="icon-btn" disabled={loading} onClick={() => void loadAll()} title="به‌روزرسانی داده‌ها" aria-label="به‌روزرسانی داده‌ها"><RefreshCw size={19} className={loading ? 'spin' : ''} /></button>
             <button className="primary-button" onClick={() => setTopicModalOpen(true)}><Radar size={19} /> پویش موضوعی</button>
           </div>
@@ -265,7 +284,7 @@ export default function App() {
             {view === 'captured' && <CloudCaptureView />}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
             {view === 'exports' && <ExportsView leads={leads} projects={projects} />}
-            {view === 'settings' && <><DesktopUpdateControl/><SettingsView /></>}
+            {view === 'settings' && <><DesktopUpdateControl/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
           </>}
         </section>
       </main>
@@ -505,7 +524,7 @@ function TopicCampaignModal({ sources, onClose, onAdvanced, onLaunch }: { source
 }
 
 function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const [form, setForm] = useState({ name: '', targetUrl: '', source: 'auto' as SourceId, city: '', keywords: '', maxPages: 7, delayMs: 20_000, complianceAccepted: false });
+  const [form, setForm] = useState({ name: '', targetUrl: '', source: 'auto' as SourceId, city: '', keywords: '', maxPages: 25, delayMs: 5_000, complianceAccepted: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const update = (key: keyof typeof form, value: string | number | boolean) => setForm((current) => ({ ...current, [key]: value }));
@@ -523,7 +542,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
       <label><span>لینک هدف <em>*</em></span><div className="input-icon"><Globe2 size={17} /><input required dir="ltr" type="url" value={form.targetUrl} onChange={(e) => update('targetUrl', e.target.value)} placeholder="https://example.com/category/..." /></div><small>صفحه دسته‌بندی، جستجو یا آگهی عمومی را وارد کن.</small></label>
       <div className="form-row"><label><span>منبع</span><div className="select-wrap"><select value={form.source} onChange={(e) => update('source', e.target.value)}><option value="auto">تشخیص خودکار</option><option value="divar">دیوار</option><option value="sheypoor">شیپور</option><option value="iran-tejarat">ایران تجارت</option><option value="niyazban">نیازبان</option><option value="generic">سایت عمومی</option></select><ChevronDown size={16} /></div></label><label><span>شهر هدف</span><input value={form.city} onChange={(e) => update('city', e.target.value)} placeholder="مثلاً تهران" /></label></div>
       <label><span>کلیدواژه‌ها</span><input value={form.keywords} onChange={(e) => update('keywords', e.target.value)} placeholder="کابینت، بازسازی، تولید" /><small>با ویرگول جدا کن؛ برای امتیازدهی کیفیت استفاده می‌شود.</small></label>
-      <div className="form-row"><label><span>حداکثر صفحات (۱ تا ۷)</span><input type="number" min="1" max="7" value={form.maxPages} onChange={(e) => update('maxPages', Number(e.target.value))} /></label><label><span>حداقل فاصله درخواست (ms)</span><input type="number" min="20000" max="30000" step="1000" value={form.delayMs} onChange={(e) => update('delayMs', Number(e.target.value))} /><small>۱۰ ثانیه وقفه تصادفی برای کاهش فشار به منبع افزوده می‌شود.</small></label></div>
+      <div className="form-row"><label><span>حداکثر صفحات</span><input type="number" min="1" max="100" value={form.maxPages} onChange={(e) => update('maxPages', Number(e.target.value))} /></label><label><span>حداقل فاصله درخواست (ms)</span><input type="number" min="1000" max="60000" step="1000" value={form.delayMs} onChange={(e) => update('delayMs', Number(e.target.value))} /><small>تاخیر بین درخواست‌ها برای احترام به سرور هدف.</small></label></div>
       <label className="check-label"><input type="checkbox" checked={form.complianceAccepted} onChange={(e) => update('complianceAccepted', e.target.checked)} /><span><Check size={14} /></span><p>تأیید می‌کنم فقط اطلاعات تماس عمومی و مجاز را برای ارتباط مسئولانه جمع‌آوری می‌کنم و قوانین منبع را رعایت خواهم کرد.</p></label>
     </div>
     <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>انصراف</button><button type="submit" className="primary-button" disabled={saving}>{saving ? <><LoaderCircle className="spin" size={18} /> در حال ساخت…</> : <><Sparkles size={18} /> ساخت پروژه</>}</button></div>

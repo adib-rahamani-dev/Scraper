@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { BuiltInSourceId, Campaign, Lead, Project, Run, SourceId } from '../shared/types.js';
+import type { BuiltInSourceId, Campaign, Lead, Project, RateLimitConfig, Run, SourceId } from '../shared/types.js';
 import { initializeCaptureData } from '../shared/capture-data.js';
 import { initializeHistory } from '../shared/history.js';
 import { dashboardMetrics } from './dashboard-metrics.js';
@@ -99,6 +99,11 @@ db.exec(`
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     revoked_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
 `);
 
@@ -398,4 +403,46 @@ export function updateLeadStatus(id: number, status: Lead['status']): boolean {
 
 export function dashboard() {
   return { ...dashboardMetrics(db), recentLeads: listLeads({ limit: 7 }), recentRuns: listRuns(6) };
+}
+
+export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
+  crawlDelayMs: 5_000,
+  maxConcurrency: 2,
+  maxPagesPerJob: 40,
+  browserIntervalMs: 10_000,
+  maxLoginAttempts: 5,
+  lockoutMinutes: 5,
+};
+
+export function getRateLimitConfig(): RateLimitConfig {
+  try {
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('rate_limits') as { value: string } | undefined;
+    if (!row) return { ...DEFAULT_RATE_LIMITS };
+    const parsed = JSON.parse(row.value) as Partial<RateLimitConfig>;
+    return {
+      crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(parsed.crawlDelayMs) || DEFAULT_RATE_LIMITS.crawlDelayMs)),
+      maxConcurrency: Math.max(1, Math.min(8, Number(parsed.maxConcurrency) || DEFAULT_RATE_LIMITS.maxConcurrency)),
+      maxPagesPerJob: Math.max(5, Math.min(100, Number(parsed.maxPagesPerJob) || DEFAULT_RATE_LIMITS.maxPagesPerJob)),
+      browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(parsed.browserIntervalMs) || DEFAULT_RATE_LIMITS.browserIntervalMs)),
+      maxLoginAttempts: Math.max(3, Math.min(20, Number(parsed.maxLoginAttempts) || DEFAULT_RATE_LIMITS.maxLoginAttempts)),
+      lockoutMinutes: Math.max(1, Math.min(30, Number(parsed.lockoutMinutes) || DEFAULT_RATE_LIMITS.lockoutMinutes)),
+    };
+  } catch {
+    return { ...DEFAULT_RATE_LIMITS };
+  }
+}
+
+export function saveRateLimitConfig(updates: Partial<RateLimitConfig>): RateLimitConfig {
+  const current = getRateLimitConfig();
+  const merged: RateLimitConfig = {
+    crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(updates.crawlDelayMs ?? current.crawlDelayMs))),
+    maxConcurrency: Math.max(1, Math.min(8, Number(updates.maxConcurrency ?? current.maxConcurrency))),
+    maxPagesPerJob: Math.max(5, Math.min(100, Number(updates.maxPagesPerJob ?? current.maxPagesPerJob))),
+    browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(updates.browserIntervalMs ?? current.browserIntervalMs))),
+    maxLoginAttempts: Math.max(3, Math.min(20, Number(updates.maxLoginAttempts ?? current.maxLoginAttempts))),
+    lockoutMinutes: Math.max(1, Math.min(30, Number(updates.lockoutMinutes ?? current.lockoutMinutes))),
+  };
+  db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run('rate_limits', JSON.stringify(merged));
+  return merged;
 }
