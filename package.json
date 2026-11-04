@@ -2,10 +2,15 @@
   "name": "lead-radar",
   "version": "0.1.0",
   "private": true,
-  "overrides": { "exceljs": { "uuid": "^11.1.1" } },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1"
+    },
+    "shell-quote": "^1.11.0"
+  },
   "type": "module",
   "engines": {
-    "node": "24.x"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "concurrently -n API,WEB -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
@@ -15,34 +20,38 @@
     "package:extension": "node scripts/package-extension.mjs",
     "build": "tsc -b && vite build",
     "start": "tsx src/server/index.ts",
+    "local": "node scripts/start-local.mjs",
+    "package:windows": "npm run build && node scripts/package-windows.mjs",
+    "release:prepare": "node scripts/prepare-update-publisher.mjs",
+    "release:publish": "node scripts/publish-update-release.mjs",
+    "verify:native-update": "node scripts/verify-native-update.mjs",
     "companion": "tsx src/companion/server.ts",
     "test": "vitest run --config vitest.config.ts",
     "test:watch": "vitest --config vitest.config.ts",
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
-    "@vercel/blob": "^2.8.0",
-    "cheerio": "latest",
-    "cors": "latest",
+    "cheerio": "^1.2.0",
+    "cors": "^2.8.6",
     "exceljs": "^4.4.0",
-    "express": "latest",
-    "helmet": "latest",
-    "lucide-react": "latest",
+    "express": "^5.2.1",
+    "helmet": "^8.3.0",
+    "lucide-react": "^1.47.0",
     "playwright-core": "^1.63.0",
-    "react": "latest",
-    "react-dom": "latest"
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
   },
   "devDependencies": {
-    "@types/cors": "latest",
-    "@types/express": "latest",
-    "@types/node": "latest",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "@vitejs/plugin-react": "latest",
-    "concurrently": "latest",
-    "tsx": "latest",
-    "typescript": "latest",
-    "vite": "latest",
-    "vitest": "latest"
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "concurrently": "^9.2.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.5",
+    "vitest": "^5.1.0"
   }
 }

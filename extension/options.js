@@ -1,24 +1,22 @@
-const field = document.getElementById('token');
-const message = document.getElementById('message');
-const endpoint = document.getElementById('endpoint');
-const panel = document.getElementById('panel');
-chrome.storage.local.get(['leadRadarToken', 'leadRadarEndpoint']).then(({ leadRadarToken, leadRadarEndpoint }) => {
-  if (leadRadarEndpoint === 'http://127.0.0.1:4300') endpoint.value = leadRadarEndpoint;
-  if (leadRadarToken) field.value = leadRadarToken;
-  panel.href = endpoint.value === 'http://127.0.0.1:4300' ? 'http://127.0.0.1:5173/' : endpoint.value;
+const LOCAL_API='http://127.0.0.1:4300';
+const field=document.getElementById('token');const message=document.getElementById('message');
+chrome.storage.local.get(['leadRadarToken','leadRadarEndpoint']).then(state=>{if(state.leadRadarEndpoint===LOCAL_API&&state.leadRadarToken)field.value=state.leadRadarToken;});
+document.getElementById('save').addEventListener('click',async()=>{
+  const token=field.value.trim();if(!/^[A-Za-z0-9_-]{43}$/.test(token)){message.textContent='کلید اتصال را از پنل محلی کپی کن.';return;}
+  const button=document.getElementById('save');button.disabled=true;message.textContent='در حال بررسی پنل همین دستگاه…';
+  try{
+    const response=await fetch(LOCAL_API+'/api/extension/ping',{credentials:'omit',headers:{authorization:`Bearer ${token}`},signal:AbortSignal.timeout(5000)});
+    if(!response.ok)throw new Error('کلید پذیرفته نشد؛ در پنل محلی یک کلید تازه بساز.');
+    const result=await chrome.runtime.sendMessage({action:'save-local-token',token});if(result?.error)throw new Error(result.error);
+    message.textContent='اتصال محلی برقرار شد. پنل و صفحات سایت را تازه کن.';
+  }catch(error){message.textContent=error.message||'سرور محلی را روشن و دوباره بررسی کن.';}
+  finally{button.disabled=false;}
 });
-endpoint.addEventListener('change', () => { field.value = ''; message.textContent = 'برای این پنل، کلید اتصال جداگانه بساز.'; panel.href = endpoint.value === 'http://127.0.0.1:4300' ? 'http://127.0.0.1:5173/' : endpoint.value; });
-document.getElementById('save').addEventListener('click', async () => {
-  const token = field.value.trim();
-  if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) { message.textContent = 'فرمت کلید معتبر نیست.'; return; }
-  message.textContent = 'در حال بررسی…';
-  try {
-    const response = await fetch(endpoint.value + '/api/extension/ping', { headers: { authorization: `Bearer ${token}` } });
-    if (!response.ok) throw new Error('کلید پذیرفته نشد یا منقضی شده است.');
-    await chrome.storage.local.set({ leadRadarToken: token, leadRadarEndpoint: endpoint.value });
-    message.textContent = 'اتصال برقرار و کلید در همین مرورگر ذخیره شد.';
-  } catch (error) { message.textContent = error.message || 'اتصال برقرار نشد.'; }
+document.getElementById('remove').addEventListener('click',async()=>{await chrome.storage.local.remove('leadRadarToken');field.value='';message.textContent='کلید از این مرورگر حذف شد. داده‌های بانک حذف نشدند.';});
+const notificationState=document.getElementById('notification-state');
+document.getElementById('enable-notifications').addEventListener('click',async()=>{
+  try{const granted=await chrome.permissions.request({permissions:['notifications']});await chrome.storage.local.set({manualNotifications:granted});notificationState.textContent=granted?'اعلان فعال شد؛ تست اعلان را بزن.':'اجازه داده نشد؛ هشدار داخل پنل باقی می‌ماند.';}catch{notificationState.textContent='فعال‌سازی اعلان ممکن نشد؛ اجازه‌های افزونه را بررسی کن.';}
 });
-document.getElementById('remove').addEventListener('click', async () => {
-  await chrome.storage.local.remove('leadRadarToken'); field.value = ''; message.textContent = 'کلید محلی حذف شد. برای لغو کامل، آن را از پنل آنلاین هم باطل کن.';
+document.getElementById('test-notification').addEventListener('click',async()=>{
+  try{const response=await chrome.runtime.sendMessage({action:'test-notification'});if(response?.error)throw new Error(response.error);if(response?.result?.sent!==true)throw new Error('ارسال اعلان تأیید نشد.');notificationState.textContent='اعلان آزمایشی ارسال شد. اگر دیده نمی‌شود، تنظیمات اعلان سیستم را بررسی کن.';}catch(error){notificationState.textContent=error.message||'ارسال اعلان ممکن نشد.';}
 });

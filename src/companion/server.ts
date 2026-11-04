@@ -5,7 +5,7 @@ import { closeAllBrowsers, closeBrowser, browserOpen, browserLoginStatus, naviga
 import { adsCsv, db, getAd, getAds, updateAd } from './store.js';
 import { cleanText, detailUrl, parseSource, searchPageContext, searchUrl, sources } from './policy.js';
 import { normalizeIranianPhone } from '../server/extractor.js';
-import { campaignCities } from '../server/source-catalog.js';
+import { campaignCities, sourceSearchPlan } from '../server/source-catalog.js';
 import { captureCurrentDetail, captureCurrentSearch, captureVisibleContact, requestSelectedContact, visibleContactStatus } from './capture.js';
 import { assertSourceAvailable, cancelDetailJob, resumeDetailJob, startDetailJob, restoreDetailJobs, detailJobProgress, focusDetailJob } from './jobs.js';
 import { listCaptureRuns, getCaptureRun, updateCaptureRun } from '../shared/capture-data.js';
@@ -13,9 +13,16 @@ import { adsWorkbook } from '../server/excel-export.js';
 import { dataResetStatus, resetData, restoreData } from '../shared/data-reset.js';
 import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts } from '../shared/history.js';
+import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
 
 const app = express();
 const port = Number(process.env.COMPANION_PORT ?? 4311);
+app.get('/api/health',(_req,res)=>res.json({ok:true,service:'lead-radar-companion',runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development'}));
+app.post('/api/desktop/shutdown',(req,res)=>{
+  if(!process.env.LEAD_RADAR_CONTROL_TOKEN||req.get('x-desktop-token')!==process.env.LEAD_RADAR_CONTROL_TOKEN)return res.status(403).json({error:'Not authorized'});
+  res.once('finish',()=>{void shutdown();});res.json({ok:true});
+});
+installDesktopUpdateGate(app,()=>dataResetStatus(db,'companion').active);
 restoreDetailJobs();
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
@@ -34,7 +41,7 @@ app.use(express.json({ limit: '32kb' }));
 app.get('/lead-radar-extension.zip',(_req,res)=>res.download(resolve('src/web/public/lead-radar-extension.zip')));
 app.get('/api/state', (_req, res) => {
   const count = (db.prepare('SELECT COUNT(*) AS n FROM saved_ads').get() as { n: number }).n;
-  res.json({ sources: sources.map(source => ({ source, open: browserOpen(source) })), count, cities: campaignCities });
+  res.json({ sources: sources.map(source => ({ source, open: browserOpen(source) })), count, cities: campaignCities, runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development' });
 });
 app.get('/api/data/status',(_req,res)=>res.json(dataResetStatus(db,'companion')));
 app.get('/api/export-records',(_req,res)=>res.json({ads:db.prepare('SELECT * FROM saved_ads ORDER BY saved_at DESC').all()}));
@@ -73,8 +80,8 @@ app.post('/api/capture-runs/:id/cancel',(req,res)=>{const id=String(req.params.i
 app.post('/api/browser/:source/search', async (req, res) => {
   const source = parseSource(req.params.source);
   assertSourceAvailable(source);
-  const url = searchUrl(source, req.body.topic, req.body.city);
-  res.json({ url: await navigateSearch(source, url), tabs: await tabs(source) });
+  const plan = sourceSearchPlan(source, req.body.topic, req.body.city,req.body.district);
+  res.json({ url: await navigateSearch(source, plan.url,plan.filters), tabs: await tabs(source) });
 });
 app.post('/api/browser/:source/navigate', async (req, res) => {
   const source = parseSource(req.params.source);

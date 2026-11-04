@@ -1,0 +1,40 @@
+import {readFileSync,writeFileSync,copyFileSync,existsSync} from 'node:fs';
+import {resolve,join,sep} from 'node:path';
+import {createHash,sign} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {github,releaseOwner,releaseRepo} from './release-github.mjs';
+import {preparePublisher,signingKeyPath} from './prepare-update-publisher.mjs';
+const root=resolve(import.meta.dirname,'..');
+async function repository(){
+  const user=await github('/user');if(user.login!==releaseOwner)throw Error('The authenticated publisher is not the expected owner.');
+  let repo;try{repo=await github(`/repos/${releaseOwner}/${releaseRepo}`);}catch(error){if(!error.message.includes('404'))throw error;repo=await github('/user/repos',{method:'POST',body:JSON.stringify({name:releaseRepo,description:'Lead Radar Windows installer and signed update packages only. No user databases, credentials or browser sessions.',private:false,auto_init:true,has_issues:false,has_wiki:false})});}
+  if(repo.private||!repo.permissions?.push)throw Error('The distribution repository must be public and writable; no existing repository visibility was changed.');return repo;
+}
+if(process.argv.includes('--prepare-repo')){const repo=await repository();console.log(JSON.stringify({repository:repo.html_url,private:repo.private,sourceRepositoryUnchanged:true}));}
+else{
+  const release=resolve(process.argv[2]||'');if(!release.startsWith(join(root,'artifacts/windows')+sep))throw Error('Use a generated and verified release directory.');
+  const report=JSON.parse(readFileSync(join(release,'package-report.json'),'utf8'));if(!report.verification?.startsWith('PASS'))throw Error('Installer has not passed the embedded runtime test.');
+  if(!readFileSync(join(release,'native-update-verification.txt'),'utf8').startsWith('PASS'))throw Error('The native update flow has not passed verification.');
+  if(!readFileSync(join(release,'native-update-rollback-verification.txt'),'utf8').startsWith('PASS'))throw Error('The rollback flow has not passed verification.');
+  execFileSync(process.execPath,[join(root,'scripts/verify-release-files.mjs'),release],{stdio:'inherit'});
+  const trust=preparePublisher(),version=JSON.parse(readFileSync(join(root,'extension/manifest.json'),'utf8')).version;
+  const payload=join(release,`LeadRadar-payload-${version}.zip`);copyFileSync(join(release,'payload.zip'),payload);
+  const checksum=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+  const data={format:'lead-radar-release-v1',version,buildId:report.buildId,url:`https://github.com/${trust.repository}/releases/download/v${version}/LeadRadar-payload-${version}.zip`,bytes:readFileSync(payload).length,sha256:checksum(payload)};
+  const bytes=Buffer.from(JSON.stringify(data));const envelope={payload:bytes.toString('base64'),signature:sign('RSA-SHA256',bytes,readFileSync(signingKeyPath)).toString('base64')};
+  const manifest=join(release,'update.json');writeFileSync(manifest,JSON.stringify(envelope));
+  const installer=join(root,'artifacts',`LeadRadar-Setup-${version}-x64.exe`),extension=join(root,'artifacts',`LeadRadar-Extension-${version}.zip`);
+  if(checksum(installer)!==report.sha256)throw Error('Installer hash differs from verification.');
+  const files=[installer,extension,payload,manifest];const sums=join(release,'SHA256SUMS.txt');writeFileSync(sums,files.map(path=>`${checksum(path)}  ${path.split(/[\\/]/).at(-1)}`).join('\n')+'\n');files.push(sums);
+  await repository();
+  const rawReleases=await github(`/repos/${trust.repository}/releases?per_page=100`),releases=Array.isArray(rawReleases)?rawReleases:rawReleases?.value||[];
+  if(releases.some(release=>release.tag_name==='v'+version&&!release.draft))throw Error('This version has already been published; release assets are immutable.');
+  let published=releases.filter(release=>release.tag_name==='v'+version&&release.draft).sort((a,b)=>(b.assets?.length||0)-(a.assets?.length||0)||b.id-a.id)[0];
+  if(!published)published=await github(`/repos/${trust.repository}/releases`,{method:'POST',body:JSON.stringify({tag_name:'v'+version,name:'Lead Radar '+version,draft:true,prerelease:false,body:'Local Windows edition. Signed one-button application/extension updater. User data, credentials, sessions and publisher private keys are not included. Initial bootstrap installation and extension loading are required once.'})});
+  const rawAssets=await github(`/repos/${trust.repository}/releases/${published.id}/assets`);
+  const assets=Array.isArray(rawAssets)?rawAssets:Array.isArray(rawAssets?.value)?rawAssets.value:rawAssets===null?[]:null;if(!assets)throw Error('GitHub asset listing has an unexpected shape.');
+  for(const path of files){const name=path.split(/[\\/]/).at(-1),size=readFileSync(path).length,existing=assets.find(asset=>asset.name===name);if(existing){if(existing.size!==size||existing.digest!==`sha256:${checksum(path)}`)throw Error('An existing draft asset differs: '+name);continue;}console.log('Uploading '+name+' ('+size+' bytes)');await github(`/repos/${trust.repository}/releases/${published.id}/assets`,{method:'POST',upload:path,url:`https://uploads.github.com/repos/${trust.repository}/releases/${published.id}/assets?name=${encodeURIComponent(name)}`});}
+  const final=await github(`/repos/${trust.repository}/releases/${published.id}`,{method:'PATCH',body:JSON.stringify({tag_name:'v'+version,draft:false})});
+  if(final.tag_name!=='v'+version)throw Error('The published tag does not match the signed download URL; release verification is required.');
+  console.log(JSON.stringify({release:final.html_url,updateManifest:`https://github.com/${trust.repository}/releases/latest/download/update.json`,privateKeyPublished:false,sourceRepositoryUnchanged:true}));
+}

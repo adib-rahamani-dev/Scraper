@@ -1,11 +1,12 @@
 import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { csvCell, type BrowserSource } from './policy.js';
 import { captureExtras, captureRunAds, initializeCaptureData, type CaptureExtras } from '../shared/capture-data.js';
 
-mkdirSync(resolve('data'), { recursive: true });
-export const db = new DatabaseSync(resolve('data/companion.db'));
+const databasePath=resolve(process.env.COMPANION_DATABASE_PATH||'data/companion.db');
+mkdirSync(dirname(databasePath), { recursive: true });
+export const db = new DatabaseSync(databasePath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
 db.exec('CREATE TABLE IF NOT EXISTS browser_rate_limits (source TEXT PRIMARY KEY, next_at INTEGER NOT NULL)');
 db.exec(`

@@ -7,6 +7,17 @@ afterAll(async()=>{await browser?.close();});
 async function fixture(url:string,html:string):Promise<Page>{const page=await browser.newPage();await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:'<!doctype html><meta charset="utf-8">'+html}));await page.goto(url);return page;}
 const reader=readFileSync('extension/page-reader.js','utf8');const login=readFileSync('extension/login.js','utf8');
 const contactOptions={confirmed:true,basis:'public-business',expectedUrl:'https://divar.ir/v/contact-fixture/1',timeout:1000};
+it('waits for a delayed official contact control without manual selectors or repeated clicks',async()=>{
+  const page=await fixture(contactOptions.expectedUrl,'<main><h1>کسب‌وکار نمونه</h1><div id="actions"></div></main>');
+  await page.evaluate(()=>{(globalThis as any).clicks=0;setTimeout(()=>{const doc=(globalThis as any).document;const button=doc.createElement('button');button.textContent='اطلاعات تماس';button.onclick=()=>{(globalThis as any).clicks++;doc.querySelector('#actions')!.innerHTML='<a href="tel:09123456789">۰۹۱۲۳۴۵۶۷۸۹</a>';};doc.querySelector('#actions')!.append(button);},250);});
+  await page.evaluate(reader);
+  expect(await page.evaluate(options=>(globalThis as any).LeadRadarReader.revealContact(options),contactOptions)).toBe('09123456789');
+  expect(await page.evaluate(()=>(globalThis as any).clicks)).toBe(1);await page.close();
+});
+it('identifies a visible security challenge in detail errors so the worker can notify the user',async()=>{
+  const page=await fixture(contactOptions.expectedUrl,'<main><h1>نمونه</h1><div class="g-recaptcha">بررسی امنیتی</div></main>');await page.evaluate(reader);
+  await expect(page.evaluate(()=>(globalThis as any).LeadRadarReader.detail())).rejects.toThrow('کپچا');await page.close();
+});
 it('reads contact rows outside main, bidi marks and encoded landline links',async()=>{
   const page=await fixture(contactOptions.expectedUrl,'<main><h1>نمونه</h1></main><div><span>شماره موبايل:</span><b>\u200e۰۹۱۲۳۴۵۶۷۸۹\u200f</b></div><a href="tel:%2B982112345678">تماس</a>');
   await page.evaluate(reader);expect(await page.evaluate(()=>(globalThis as any).LeadRadarReader.contactPhones())).toEqual(['02112345678','09123456789']);await page.close();
@@ -52,6 +63,11 @@ it('reveals Sheypoor seller contacts even when no description phone widget exist
 it('reports a Divar hidden-number listing immediately instead of pretending extraction succeeded',async()=>{
   const page=await fixture(contactOptions.expectedUrl,'<main><h1>نمونه</h1><section><div class="post-actions"><button>اطلاعات تماس</button></div><p>شماره مخفی شده است</p><button>پیام در چت</button></section></main>');await page.evaluate(reader);
   await expect(page.evaluate(options=>(globalThis as any).LeadRadarReader.revealContact(options),contactOptions)).rejects.toThrow('مخفی کرده');await page.close();
+});
+it('reports the real Sheypoor hidden-number span without clicking another unrelated control',async()=>{
+  const url='https://www.sheypoor.com/v/hidden-fixture-1.html';const page=await fixture(url,'<main><h1>کارگاه تست</h1><span class="mb-6 mt-10 text-heading-4-bolder text-dark-3">شماره مخفی شده است.</span><button>چت با فروشگاه</button></main>');await page.evaluate(reader);
+  expect(await page.evaluate(()=>(globalThis as any).LeadRadarReader.contactHidden())).toBe(true);
+  await expect(page.evaluate(options=>(globalThis as any).LeadRadarReader.revealContact(options),{...contactOptions,expectedUrl:url})).rejects.toThrow('مخفی کرده');await page.close();
 });
 it('rejects missing confirmation, a wrong ad and ambiguous contact buttons before clicking',async()=>{
   const page=await fixture(contactOptions.expectedUrl,'<main><h1>نمونه</h1><button>اطلاعات تماس</button><button>تماس</button></main>');await page.evaluate(reader);

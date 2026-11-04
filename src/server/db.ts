@@ -1,28 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { get, put } from '@vercel/blob';
 import type { BuiltInSourceId, Campaign, Lead, Project, Run, SourceId } from '../shared/types.js';
 import { initializeCaptureData } from '../shared/capture-data.js';
 import { initializeHistory } from '../shared/history.js';
+import { dashboardMetrics } from './dashboard-metrics.js';
 
-const isVercel = Boolean(process.env.VERCEL);
-const databasePath = resolve(process.env.DATABASE_PATH ?? (isVercel ? '/tmp/lead-radar.db' : './data/lead-radar.db'));
-let snapshotEtag: string | undefined;
+const databasePath = resolve(process.env.DATABASE_PATH ?? './data/lead-radar.db');
 mkdirSync(dirname(databasePath), { recursive: true });
-
-if (isVercel && process.env.BLOB_READ_WRITE_TOKEN) {
-  try {
-    const stored = await get('lead-radar/database.db', { access: 'private', useCache: false });
-    if (stored?.statusCode === 200) {
-      const bytes = new Uint8Array(await new Response(stored.stream).arrayBuffer());
-      writeFileSync(databasePath, bytes);
-      snapshotEtag = stored.blob.etag;
-    }
-  } catch (error) {
-    throw new Error('Could not restore the private database snapshot.',{cause:error});
-  }
-}
 
 export let db = new DatabaseSync(databasePath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -127,11 +112,6 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_projects_campaign ON projects(campaign_i
 
 // Keep the most useful existing record for each phone, then enforce uniqueness
 // across all projects and campaigns (not just within one project).
-const duplicatesBeforeMigration = Number((db.prepare('SELECT COUNT(*) - COUNT(DISTINCT phone) AS count FROM leads').get() as { count: number }).count);
-const manualFailuresBeforeMigration = Number((db.prepare(`
-  SELECT COUNT(*) AS count FROM runs WHERE status = 'failed' AND pages_scanned = 0 AND leads_found = 0
-    AND project_id IN (SELECT id FROM projects WHERE source IN ('divar', 'sheypoor'))
-`).get() as { count: number }).count);
 db.exec(`
   DELETE FROM leads WHERE id IN (
     SELECT id FROM (
@@ -149,53 +129,9 @@ db.exec(`
     AND project_id IN (SELECT id FROM projects WHERE source IN ('divar', 'sheypoor'));
 `);
 
-if (isVercel) {
-  db.exec(`
-    UPDATE runs
-    SET status = 'cancelled', finished_at = COALESCE(finished_at, datetime('now')),
-        message = 'اجرای نیمه‌کاره هنگام انتقال به نسخه آنلاین متوقف شد؛ برای شروع مجدد اجرا کنید'
-    WHERE status IN ('queued', 'running');
-    UPDATE projects SET status = 'ready' WHERE status = 'running';
-  `);
-}
-
-let refreshRequired=false;
-export async function refreshDatabase():Promise<void> {
-  if(!isVercel)return;
-  if(!process.env.BLOB_READ_WRITE_TOKEN)throw new Error('ذخیره‌سازی ابری پروژه تنظیم نشده است.');
-  const stored=await get('lead-radar/database.db',{access:'private',useCache:false,...(snapshotEtag&&!refreshRequired?{ifNoneMatch:snapshotEtag}:{})});
-  if(stored?.statusCode!==200)return;
-  // Each serverless instance reads the latest snapshot; conditional writes prevent lost updates.
-  if(stored.blob.etag===snapshotEtag&&!refreshRequired){await stored.stream.cancel();return;}
-  const bytes=new Uint8Array(await new Response(stored.stream).arrayBuffer());
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');db.close();writeFileSync(databasePath,bytes);
-  db=new DatabaseSync(databasePath);db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
-  initializeCaptureData(db,'captured_ads');initializeHistory(db,'runs');snapshotEtag=stored.blob.etag;refreshRequired=false;
-}
-export async function persistDatabase(): Promise<void> {
-  if (!isVercel) return;
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('ذخیره‌سازی ابری پروژه تنظیم نشده است.');
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  try {const result = await put('lead-radar/database.db', readFileSync(databasePath), {
-    access: 'private',
-    allowOverwrite: Boolean(snapshotEtag),
-    ...(snapshotEtag ? { ifMatch: snapshotEtag } : {}),
-    addRandomSuffix: false,
-    contentType: 'application/x-sqlite3',
-  });
-  snapshotEtag = result.etag;
-  }catch(error){refreshRequired=true;throw new Error('ذخیرهٔ ابری انجام نشد؛ اتصال یا تغییر هم‌زمان را بررسی و درخواست را دوباره اجرا کن.',{cause:error});}
-}
-
-if (isVercel && (duplicatesBeforeMigration > 0 || manualFailuresBeforeMigration > 0)) {
-  try {
-    await persistDatabase();
-  } catch (error) {
-    // Another instance may already have saved the same migration. The local
-    // database remains deduplicated; later writes must pass the ETag check.
-    console.warn('Could not persist deduplication migration.', error);
-  }
-}
+// SQLite commits and its WAL are local and durable; no remote snapshot exists.
+export async function refreshDatabase():Promise<void> {}
+export async function persistDatabase():Promise<void> {}
 
 type ProjectRow = {
   id: number;
@@ -461,34 +397,5 @@ export function updateLeadStatus(id: number, status: Lead['status']): boolean {
 }
 
 export function dashboard() {
-  const scalar = (sql: string) => Number((db.prepare(sql).get() as unknown as { value: number }).value ?? 0);
-  const recentLeads = listLeads({ limit: 7 });
-  const recentRuns = listRuns(6);
-  const sourceCounts = db.prepare(`SELECT source, COUNT(*) AS count FROM (
-    SELECT source FROM leads UNION ALL SELECT source FROM captured_ads
-  ) GROUP BY source ORDER BY count DESC`).all() as unknown as Array<{ source: string; count: number }>;
-  const dailyCounts = db.prepare(`
-    WITH RECURSIVE dates(day) AS (
-      SELECT date('now', '-6 day') UNION ALL SELECT date(day, '+1 day') FROM dates WHERE day < date('now')
-    )
-    SELECT dates.day, COUNT(records.day) AS count FROM dates
-    LEFT JOIN (
-      SELECT date(discovered_at) AS day FROM leads
-      UNION ALL SELECT date(saved_at) AS day FROM captured_ads
-    ) records ON records.day = dates.day GROUP BY dates.day ORDER BY dates.day
-  `).all() as unknown as Array<{ day: string; count: number }>;
-  return {
-    stats: {
-      totalLeads: scalar('SELECT (SELECT COUNT(*) FROM leads) + (SELECT COUNT(*) FROM captured_ads) AS value'),
-      todayLeads: scalar("SELECT (SELECT COUNT(*) FROM leads WHERE date(discovered_at) = date('now')) + (SELECT COUNT(*) FROM captured_ads WHERE date(saved_at) = date('now')) AS value"),
-      activeProjects: scalar("SELECT COUNT(*) AS value FROM projects WHERE status != 'paused'"),
-      runningJobs: scalar("SELECT COUNT(*) AS value FROM runs WHERE status IN ('queued','running')"),
-      uniquePhones: scalar('SELECT COUNT(DISTINCT phone) AS value FROM (SELECT phone FROM leads UNION ALL SELECT phone FROM captured_ads WHERE phone IS NOT NULL)'),
-      averageScore: Math.round(scalar('SELECT COALESCE(AVG(score), 0) AS value FROM leads')),
-    },
-    recentLeads,
-    recentRuns,
-    sourceCounts,
-    dailyCounts,
-  };
+  return { ...dashboardMetrics(db), recentLeads: listLeads({ limit: 7 }), recentRuns: listRuns(6) };
 }

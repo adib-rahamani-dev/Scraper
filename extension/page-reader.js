@@ -13,7 +13,8 @@
   function context() {
     const u = new URL(location.href); const slug = u.pathname.match(/^\/s\/([^/]+)/)?.[1];
     const cities = {iran:'کل ایران',tehran:'تهران',qazvin:'قزوین',karaj:'کرج',mashhad:'مشهد',isfahan:'اصفهان',shiraz:'شیراز',tabriz:'تبریز',qom:'قم',rasht:'رشت',ahvaz:'اهواز'};
-    return { topic: clean(u.searchParams.get('q'),80), city: cities[slug] || clean(slug,80), region:'', searchUrl:u.href };
+    const chosen=globalThis.LeadRadarLocationContext;
+    return { topic: clean(u.searchParams.get('q'),80), city: chosen?.url===u.href?clean(chosen.city,100):cities[slug] || clean(slug,80), region:chosen?.url===u.href?clean(chosen.region,80):'', searchUrl:u.href };
   }
   function search(limit = 40) {
     if (!source() || !location.pathname.startsWith('/s/')) throw new Error('صفحهٔ نتایج جست‌وجو را باز کن.');
@@ -59,6 +60,9 @@
     }
     return [...phones];
   }
+  function contactHidden(){
+    return [...document.querySelectorAll('span,p')].some(node=>visible(node)&&!node.closest('#lead-radar-extension,.kt-description-row,[data-testid="post-description"],[itemprop="description"]')&&/^شماره(?:[ٔی]\s*)?\s*مخفی شده است\.?$/.test(labelText(node.textContent)));
+  }
   async function revealContact({confirmed,basis,expectedUrl,timeout=8000}={}) {
     if(confirmed!==true||!['direct-consent','public-business'].includes(basis))throw new Error('تأیید و مبنای مجاز ثبت تماس همین آگهی لازم است.');
     const original=url(location.href);
@@ -66,6 +70,7 @@
     const assertReady=()=>{
       if(url(location.href)!==original)throw new Error('آدرس آگهی تغییر کرد؛ ثبت تماس انجام نشد.');
       if(blocked())throw new Error('کپچا یا محدودیت نمایش داده شد؛ آن را در سایت دستی حل کن و دوباره همین دکمه را بزن.');
+      if(contactHidden())throw new Error('آگهی‌گذار شماره را مخفی کرده است؛ این آگهی شمارهٔ قابل نمایش ندارد و فقط از چت سایت می‌توان پیگیری کرد.');
       if(source()==='divar'&&[...document.querySelectorAll('.post-actions')].some(node=>/شماره مخفی شده است/.test(text(node.parentElement,3000))))throw new Error('آگهی‌گذار شماره را مخفی کرده است؛ این آگهی فقط امکان چت دارد و شماره‌ای برای ثبت وجود ندارد.');
       if([...document.querySelectorAll('input[autocomplete="one-time-code"],input[name="otp"],input[name="username"],input[type="tel"]')].some(visible))throw new Error('ورود یا کد تأیید در سایت لازم است؛ شماره ثبت نشد.');
     };
@@ -73,7 +78,9 @@
     let numbers=contactPhones();
     if(numbers.length>1)throw new Error('چند شماره نمایان است؛ برای جلوگیری از ثبت اشتباه چیزی ذخیره نشد.');
     if(numbers.length===1)return numbers[0];
-    let candidates=[...document.querySelectorAll('button,[role="button"],a')].filter(node=>visible(node)&&!node.disabled&&node.getAttribute('aria-disabled')!=='true'&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&(!node.matches('a')||!node.getAttribute('href')||node.getAttribute('href').startsWith('#'))&&/^(اطلاعات\s*تماس|نمایش\s*(?:اطلاعات\s*تماس|شماره(?:\s*تماس)?)|تماس\s*با\s*(?:فروشنده|آگهی[\s‌]*دهنده)|شماره\s*تماس|تماس)$/.test(labelText(node.innerText||node.getAttribute('aria-label'))));
+      const deadline=Date.now()+Math.min(8000,Math.max(200,Number(timeout)||8000));
+      const findControls=()=>{
+      let candidates=[...document.querySelectorAll('button,[role="button"],a')].filter(node=>visible(node)&&!node.disabled&&node.getAttribute('aria-disabled')!=='true'&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&(!node.matches('a')||!node.getAttribute('href')||node.getAttribute('href').startsWith('#'))&&/^(اطلاعات\s*تماس|نمایش\s*(?:اطلاعات\s*تماس|شماره(?:\s*تماس)?)|تماس\s*با\s*(?:فروشنده|آگهی[\s‌]*دهنده)|شماره\s*تماس|تماس)$/.test(labelText(node.innerText||node.getAttribute('aria-label'))));
     // Sheypoor's real contact control is a clickable span, not a button.
     // Require the masked-phone shape; never click an arbitrary description expander.
     if(!candidates.length&&source()==='sheypoor')candidates=[...document.querySelectorAll('span')].filter(node=>visible(node)&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&/^09\d{2}[Xx*]{3}\d{4}\s*\(نمایش\s*کامل\)$/.test(digits(labelText(node.innerText))));
@@ -85,9 +92,22 @@
       const masked=label.replace(/^تماس\s*با\s*/, '').replace(/\s/g,'');
       return /^تماس\s*با\s*/.test(label)&&/^0[1-9][0-9Xx*]{9}$/.test(masked)&&/[Xx*]/.test(masked);
     });
-    if(candidates.length!==1)throw new Error(candidates.length?'چند دکمهٔ تماس نمایان است؛ بخش تماس را خودت در سایت باز کن.':'دکمهٔ اطلاعات تماس شناخته نشد؛ آن را خودت در سایت باز کن.');
+      return candidates;
+      };
+      let candidates=findControls();
+      // SPA details can arrive before the official contact control is hydrated.
+      // Wait within this selected request; never click a second control or retry a click.
+      while(!candidates.length&&Date.now()<deadline){
+        assertReady();
+        numbers=contactPhones();
+        if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
+        if(numbers.length===1)return numbers[0];
+        await new Promise(resolve=>setTimeout(resolve,150));
+        candidates=findControls();
+      }
+      assertReady();
+      if(candidates.length!==1)throw new Error(candidates.length?'چند دکمهٔ تماس نمایان است؛ بخش تماس را خودت در سایت باز کن.':'دکمهٔ اطلاعات تماس شناخته نشد؛ صفحهٔ سایت را بررسی کن و دوباره ثبت تماس را بزن.');
     candidates[0].click(); // One explicitly selected ad, one click, no retry or bulk queue.
-    const deadline=Date.now()+Math.min(8000,Math.max(200,Number(timeout)||8000));
     while(Date.now()<deadline){
       assertReady();numbers=contactPhones();
       if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
@@ -97,7 +117,7 @@
     throw new Error('شماره نمایان نشد؛ پیام سایت را بررسی کن. هیچ شماره‌ای ثبت نشد.');
   }
   function detail(extra = {}) {
-    if(blocked()) throw new Error('سایت درخواست بررسی یا محدودیت دسترسی نشان داده؛ اجرا متوقف شد.');
+    if(blocked()) throw new Error('کپچا یا محدودیت دسترسی سایت؛ اجرا متوقف شد. در همان برگه دستی بررسی کن.');
     const link=url(location.href); if(!link) throw new Error('این صفحه یک آگهی معتبر نیست.');
     const s=source(); const title=redact(first(document,'h1',240)); if(!title) throw new Error('عنوان آگهی هنوز بارگذاری نشده است.');
     const attributes=[]; const keys=new Set();
@@ -147,7 +167,7 @@
   async function ready(kind='detail', timeout=15000) {
     const start=Date.now(); let previous=''; let stableSince=Date.now();let lastError='';
     while(Date.now()-start<timeout) {
-      if(blocked()) throw new Error('سایت بررسی امنیتی یا محدودیت دسترسی نشان داده است.');
+      if(blocked()) throw new Error('کپچا یا محدودیت دسترسی سایت؛ در همان برگه دستی حل کن.');
       try { const result=kind==='search'?search():detail(); const signature=JSON.stringify(result.title?{title:result.title,description:result.description,attributes:result.attributes}:result.items.map(i=>i.url));
         if(signature!==previous){previous=signature;stableSince=Date.now();}
         const descriptionPending=kind==='detail'&&!result.description&&[...document.querySelectorAll('h2,h3,span')].some(e=>visible(e)&&/^توضیحات[:：]?$/.test(clean(e.innerText)));
@@ -165,5 +185,5 @@
     const numberNodes=[...document.querySelectorAll('span,a,button')].filter(node=>visible(node)&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&/^0[1-9]\d{9}$/.test(digits(labelText(node.innerText)).replace(/[\s\-().]/g,''))).slice(0,10).map(node=>({tag:node.tagName,className:clean(node.className,150),parentTag:node.parentElement?.tagName,parentClass:clean(node.parentElement?.className,150),hasTel:node.getAttribute('href')?.startsWith('tel:')||false}));
     return {controls,notices,contactArea,numberNodes};
   }
-  globalThis.LeadRadarReader={search,detail,context,ready,blocked,visible,text,digits,redact,contactPhones,revealContact,contactDiagnostics};
+  globalThis.LeadRadarReader={search,detail,context,ready,blocked,visible,text,digits,redact,contactPhones,contactHidden,revealContact,contactDiagnostics};
 })();

@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { isBrowserOnlySourceUrl } from './policy.js';
 
 const persianDigits = '۰۱۲۳۴۵۶۷۸۹';
 const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
@@ -11,7 +12,9 @@ export function toEnglishDigits(input: string): string {
 }
 
 export function normalizeIranianPhone(raw: string): string | null {
-  let digits = toEnglishDigits(raw).replace(/[^\d+]/g, '');
+  const normalized = toEnglishDigits(raw).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  if (!normalized || !/^[+\d\s().-]+$/.test(normalized)) return null;
+  let digits = normalized.replace(/[^\d+]/g, '');
   if (digits.startsWith('+98')) digits = `0${digits.slice(3)}`;
   else if (digits.startsWith('0098')) digits = `0${digits.slice(4)}`;
   else if (digits.startsWith('98') && digits.length >= 12) digits = `0${digits.slice(2)}`;
@@ -22,7 +25,8 @@ export function normalizeIranianPhone(raw: string): string | null {
 
 export function extractPhones(text: string): string[] {
   const normalizedText = toEnglishDigits(text);
-  const matches = normalizedText.match(/(?:\+98|0098|98|0)?[\s\-().]*9\d(?:[\s\-().]*\d){8}|0[1-8]\d(?:[\s\-().]*\d){8}/g) ?? [];
+  // Numeric boundaries keep long tracking IDs and prices from becoming phones.
+  const matches = normalizedText.match(/(?<!\d)(?:(?:\+98|0098|98)[\s\-().]*[1-9]\d(?:[\s\-().]*\d){8}|0[1-9]\d(?:[\s\-().]*\d){8})(?![\s\-().]*\d)/g) ?? [];
   return [...new Set(matches.map(normalizeIranianPhone).filter((phone): phone is string => Boolean(phone)))];
 }
 
@@ -51,15 +55,28 @@ function clean(value: string | undefined): string {
 
 export function extractPage(html: string, pageUrl: URL): PageData {
   const $ = cheerio.load(html);
-  $('script, style, noscript, svg').remove();
+  $('script, style, noscript, svg, template, [hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]').remove();
   const title = clean($('meta[property="og:title"]').attr('content')) || clean($('h1').first().text()) || clean($('title').text()) || 'بدون عنوان';
   const description = clean($('meta[property="og:description"]').attr('content')) || clean($('meta[name="description"]').attr('content'));
   const bodyText = clean($('body').text());
-  const phoneCandidates = [bodyText];
-  $('a[href^="tel:"]').each((_, element) => {
+  // Contact evidence, not every digit in a description, comment or page footer.
+  const contactRoot = $('main').length ? $('main').first() : $('body');
+  const phoneCandidates: string[] = [];
+  contactRoot.find('a[href^="tel:"]').each((_, element) => {
+    if ($(element).closest('footer, aside, [class*="description"], [class*="comment"], [class*="review"]').length) return;
     phoneCandidates.push($(element).attr('href')?.slice(4) ?? '');
   });
-  const phones = extractPhones(phoneCandidates.join(' '));
+  contactRoot.find('[data-phone], [itemprop="telephone"], .phone, .telephone, .contact-phone').each((_, element) => {
+    if ($(element).closest('footer, aside, [class*="description"], [class*="comment"], [class*="review"]').length) return;
+    phoneCandidates.push($(element).attr('data-phone') ?? $(element).text());
+  });
+  contactRoot.find('p, li, td, dd').each((_, element) => {
+    if ($(element).closest('footer, aside, [class*="description"], [class*="comment"], [class*="review"]').length) return;
+    const value = clean($(element).text());
+    if (value.length <= 160 && /^(?:شماره\s*(?:تلفن|تماس)|تلفن(?:\s*همراه)?|تماس|phone|telephone)\s*[:：-]/i.test(value)) phoneCandidates.push(value);
+  });
+  // Maps/directories are selected-place tools, not generic crawl fallbacks.
+  const phones = isBrowserOnlySourceUrl(pageUrl) ? [] : extractPhones(phoneCandidates.join(' • '));
   const city = clean($('[data-city], .city, [class*="location"]').first().text()).slice(0, 80);
   const category = clean($('[data-category], .category, [class*="breadcrumb"] a').last().text()).slice(0, 80);
   const links: URL[] = [];

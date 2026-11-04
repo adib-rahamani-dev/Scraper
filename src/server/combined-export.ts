@@ -1,12 +1,13 @@
 import type {ExportAd} from './excel-export.js';
+const companionBase='http://127.0.0.1:'+Number(process.env.COMPANION_PORT??4311);
 
 export async function companionExportAds(fetcher:typeof fetch=fetch):Promise<ExportAd[]> {
-  const response=await fetcher('http://127.0.0.1:4311/api/export-records',{signal:AbortSignal.timeout(15000)});
+  const response=await fetcher(companionBase+'/api/export-records',{signal:AbortSignal.timeout(15000)});
   if(response.ok&&response.headers.get('content-type')?.includes('application/json')){
     const data=await response.json() as {ads:ExportAd[]};if(!Array.isArray(data.ads))throw new Error('دادهٔ همراه محلی نامعتبر است.');return data.ads;
   }
   // Support an already-running older companion without closing its login tabs.
-  const [stateResponse,listResponse]=await Promise.all(['state','listings?phoneOnly=0'].map(path=>fetcher('http://127.0.0.1:4311/api/'+path,{signal:AbortSignal.timeout(15000)})));
+  const [stateResponse,listResponse]=await Promise.all(['state','listings?phoneOnly=0'].map(path=>fetcher(companionBase+'/api/'+path,{signal:AbortSignal.timeout(15000)})));
   if(!stateResponse?.ok||!listResponse?.ok)throw new Error('همراه محلی پاسخ نداد؛ خروجی ناقص ساخته نشد.');
   const state=await stateResponse.json() as {count:number};const list=await listResponse.json() as {listings:ExportAd[]};
   if(!Array.isArray(list.listings)||state.count!==list.listings.length)throw new Error('بانک همراه محلی تغییر کرده یا از سقف نسخهٔ قدیمی بزرگ‌تر است؛ همراه را دوباره اجرا کن. خروجی ناقص ساخته نشد.');

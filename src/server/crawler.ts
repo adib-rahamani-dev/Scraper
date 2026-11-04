@@ -1,14 +1,14 @@
 import { lookup } from 'node:dns/promises';
 import { extractPage, scoreLead } from './extractor.js';
 import { getProject, getRun, insertLead, setProjectStatus, updateRun } from './db.js';
-import { isSafeCrawlPath, isSameSite, validatePublicUrl } from './policy.js';
+import { isBrowserOnlySourceUrl, isSafeCrawlPath, isSameSite, validatePublicUrl } from './policy.js';
 import { resolveAdapter } from './adapters.js';
 
 const activeJobs = new Map<number, AbortController>();
 const pendingJobs: number[] = [];
 const robotsCache = new Map<string, { at: number; text: string }>();
 const userAgent = process.env.CRAWLER_USER_AGENT ?? 'LeadRadar/0.1 (+local research tool; respects robots.txt)';
-const maxConcurrentJobs = Math.max(1, Math.min(4, Number(process.env.MAX_CONCURRENT_JOBS ?? 1)));
+const maxConcurrentJobs = Math.max(1, Math.min(8, Number(process.env.MAX_CONCURRENT_JOBS ?? 2)));
 const manualOnlySources = new Set(['divar', 'sheypoor']);
 
 class SourceAccessError extends Error {}
@@ -171,6 +171,7 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
   let lastPageError = '';
   try {
     const root = validatePublicUrl(project.targetUrl);
+    if(isBrowserOnlySourceUrl(root))throw new ManualSourceError('این منبع در مرورگر بررسی می‌شود؛ صفحهٔ یک کسب‌وکار را باز و تماس عمومی آن را با افزونه ثبت کن. خزش خودکار نقشه اجرا نشد.');
     const adapter = resolveAdapter(root, project.source);
     if (manualOnlySources.has(adapter.id) || manualOnlySources.has(project.source)
       || /(^|\.)(?:divar\.ir|sheypoor\.com)$/i.test(root.hostname)) {
@@ -229,7 +230,7 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
       }
       const progress = Math.min(96, Math.max(5, Math.round((pagesScanned / project.maxPages) * 100)));
       updateRun(runId, { pagesScanned, leadsFound, duplicatesSkipped, blockedPages, progress, message: `بررسی ${pagesScanned} صفحه • ${leadsFound} سرنخ تازه` });
-      if (queue.length && pagesScanned < project.maxPages) await wait(Math.max(20_000, project.delayMs) + Math.floor(Math.random() * 10_001), signal);
+      if (queue.length && pagesScanned < project.maxPages) await wait(Math.max(5_000, project.delayMs) + Math.floor(Math.random() * 3_001), signal);
     }
     if (pagesScanned === 0) throw new Error(lastPageError ? `هیچ صفحه‌ای دریافت نشد — ${lastPageError}` : 'هیچ صفحه‌ای برای بررسی در دسترس نبود');
     updateRun(runId, { status: 'completed', progress: 100, pagesScanned, leadsFound, duplicatesSkipped, blockedPages, finishedAt: new Date().toISOString(), message: leadsFound ? 'خزش با موفقیت تکمیل شد' : 'اجرا کامل شد؛ در HTML عمومی این منبع شماره‌ای دیده نشد' });

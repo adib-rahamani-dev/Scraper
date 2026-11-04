@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, TriangleAlert, ExternalLink, RefreshCw } from 'lucide-react';
-import { captureAlertKey, captureAlertText, pausedCaptureRuns, type PausedCaptureRun } from '../shared/capture-alerts';
+import { captureAlertKey, captureAlertText, captureSourceLabel, pausedCaptureRuns, type PausedCaptureRun } from '../shared/capture-alerts';
 import { playAlertTone } from '../shared/alert-tone';
 
 export default function CaptureAlerts({runs,busy,onFocus,onResume}:{runs:PausedCaptureRun[];busy:boolean;onFocus:(run:PausedCaptureRun)=>void;onResume:(run:PausedCaptureRun)=>void}) {
@@ -56,11 +56,13 @@ export default function CaptureAlerts({runs,busy,onFocus,onResume}:{runs:PausedC
     catch{setNotice('مرورگر اجازهٔ اعلان نداد؛ هشدار داخل پنل فعال است.');}
   };
   return <section className="capture-alerts" aria-label="هشدار و حفظ صف">
+    <details className="alert-preferences"><summary><Bell size={16}/> تنظیم اعلان و صدای کپچا</summary>
     <div className="capture-alert-settings"><span><Bell size={16}/> هشدار توقف صف</span><button className="ghost-button" disabled={permission==='unsupported'} onClick={()=>void enable()}>{enabled&&permission==='granted'?'خاموش‌کردن اعلان سیستم':permission==='unsupported'?'اعلان سیستم در دسترس نیست':permission==='denied'?'اجازهٔ اعلان در تنظیمات مرورگر':'فعال‌کردن اعلان سیستم'}</button></div>
     <div className="capture-alert-actions"><button className="ghost-button" aria-pressed={soundEnabled} onClick={()=>void activateSound()}>{soundEnabled?'خاموش‌کردن صدای هشدار':'فعال‌کردن صدای هشدار'}</button><button className="ghost-button" disabled={!soundEnabled} onClick={()=>{try{if(audio.current)playAlertTone(audio.current);setNotice('صدای آزمایشی پخش شد؛ اگر نمی‌شنوی، صدای برگه و سیستم را بررسی کن.');}catch{setSoundEnabled(false);setNotice('پخش صدا ممکن نشد؛ دوباره آن را فعال کن.');}}}>تست صدا</button></div>
     <small>صدا نیاز به یک‌بار فعال‌سازی با کلیک دارد و مستقل از اجازهٔ اعلان است. برای هشدار، همین صفحهٔ رادار را باز و سیستم را بیدار نگه دار؛ مرورگرِ بسته یا سیستمِ خواب هشدار نمی‌دهد.</small>
     {enabled&&permission==='granted'&&<button className="ghost-button" onClick={()=>{try{const test=new Notification('رادار لید · تست اعلان',{body:'اعلان فعال است؛ پنل را باز و سیستم را بیدار نگه دار.',tag:'radar-notification-test'});test.onclick=()=>test.close();setNotice('اعلان آزمایشی ارسال شد؛ اگر دیده نمی‌شود تنظیمات اعلان سیستم را بررسی کن.');}catch{setNotice('ارسال اعلان آزمایشی ممکن نشد؛ هشدار داخل پنل فعال است.');}}}>تست اعلان</button>}
     {notice&&<p role="status">{notice}</p>}
-    {paused.map(run=><article className="capture-pause-alert" role="alert" key={run.id}><TriangleAlert size={20}/><div><strong>{run.source==='divar'?'دیوار':'شیپور'} · نیازمند اقدام دستی</strong><p>{captureAlertText(run)}</p><small>{run.message}</small><div className="capture-alert-actions"><button className="ghost-button" disabled={acknowledged.has(captureAlertKey(run))} onClick={()=>acknowledge(run)}>{acknowledged.has(captureAlertKey(run))?'هشدار دیده شد':'هشدار را دیدم؛ قطع صدا'}</button><button className="ghost-button" disabled={busy||run.resumable===false} onClick={()=>onFocus(run)}><ExternalLink size={15}/> بازکردن محل توقف</button><button className="primary-button" disabled={busy||run.resumable===false} onClick={()=>onResume(run)}><RefreshCw size={15}/> حل کردم؛ ادامهٔ صف</button></div>{run.resumable===false&&<small>این اجرای قدیمی صف ذخیره‌شده ندارد؛ متوقفش کن و جست‌وجوی تازه بساز.</small>}</div></article>)}
+    </details>
+    {paused.map(run=><article className="capture-pause-alert" role="alert" key={run.id}><TriangleAlert size={20}/><div><strong>{captureSourceLabel(run.source)} · نیازمند اقدام دستی</strong><p>{captureAlertText(run)}</p><small>{run.message}</small><div className="capture-alert-actions"><button className="ghost-button" disabled={acknowledged.has(captureAlertKey(run))} onClick={()=>acknowledge(run)}>{acknowledged.has(captureAlertKey(run))?'هشدار دیده شد':'هشدار را دیدم؛ قطع صدا'}</button><button className="ghost-button" disabled={busy||run.resumable===false} onClick={()=>onFocus(run)}><ExternalLink size={15}/> بازکردن محل توقف</button><button className="primary-button" disabled={busy||run.resumable===false} onClick={()=>onResume(run)}><RefreshCw size={15}/> {run.kind==='contact'?'حل کردم؛ برگشت به ثبت تماس':'حل کردم؛ ادامهٔ صف'}</button></div>{run.resumable===false&&<small>این اجرای قدیمی صف ذخیره‌شده ندارد؛ متوقفش کن و جست‌وجوی تازه بساز.</small>}</div></article>)}
   </section>;
 }

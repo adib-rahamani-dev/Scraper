@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import type { MapSourceId } from '../shared/types.js';
 
 const blockedHostnames = new Set(['localhost', 'localhost.localdomain', '0.0.0.0']);
 
@@ -44,4 +45,39 @@ export function isSafeCrawlPath(url: URL): boolean {
   const value = `${url.pathname}${url.search}`.toLowerCase();
   const blocked = ['/login', '/signin', '/signup', '/register', '/account', '/profile', '/settings', '/logout', '/payment', '/checkout', '/delete', '/edit', '/create', '/new-ad', '/post-ad'];
   return !blocked.some((part) => value.includes(part));
+}
+
+/** Validates one selected official place page. It never follows a short URL. */
+export function canonicalBusinessUrl(source: MapSourceId, value: string): string {
+  const url = validatePublicUrl(value);
+  if (url.protocol !== 'https:') throw new Error('لینک مکان باید HTTPS و مربوط به سایت رسمی باشد.');
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  if (source === 'balad') {
+    if (host !== 'balad.ir' || !/^\/p\/[^/]+\/?$/.test(url.pathname)) throw new Error('لینک باید صفحهٔ یک مکان در بلد باشد، نه صفحهٔ جستجو.');
+    url.hostname = 'balad.ir'; url.search = '';
+  } else if (source === 'neshan') {
+    if (host !== 'neshan.org' || !/^\/maps\/places\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname)) throw new Error('لینک باید صفحهٔ یک مکان در نشان باشد، نه صفحهٔ جستجو.');
+    url.hostname = 'neshan.org'; url.search = '';
+  } else if (source === 'google-maps') {
+    if (!['google.com', 'maps.google.com'].includes(host)) throw new Error('لینک باید صفحهٔ رسمی Google Maps باشد. لینک کوتاه را ابتدا در مرورگر باز کن.');
+    const isPlace = /^\/maps\/place\/[^/]+/.test(url.pathname);
+    const cid = url.searchParams.get('cid');
+    const placeId = url.searchParams.get('query_place_id');
+    const identifiedPlace = (cid && /^\d{5,30}$/.test(cid)) || (placeId && /^[A-Za-z0-9_-]{6,200}$/.test(placeId));
+    if (!isPlace && !(url.pathname.startsWith('/maps') && identifiedPlace)) throw new Error('لینک باید مکان مشخص Google Maps باشد؛ جستجوی عمومی قابل ثبت نیست.');
+    url.hostname = 'www.google.com';
+    const retained = new URLSearchParams();
+    for (const key of ['cid', 'query_place_id', 'query', 'api', 'data']) {
+      const item = url.searchParams.get(key); if (item) retained.set(key, item);
+    }
+    retained.sort(); url.search = retained.toString();
+  } else throw new Error('منبع نقشه پشتیبانی نمی‌شود.');
+  url.pathname = url.pathname.replace(/\/$/, ''); url.hash = '';
+  return url.toString();
+}
+
+export function isBrowserOnlySourceUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  return ['neshan.org', 'balad.ir', 'avval.ir', 'maps.google.com'].includes(host)
+    || (host === 'google.com' && /^\/maps(?:\/|$)/.test(url.pathname));
 }

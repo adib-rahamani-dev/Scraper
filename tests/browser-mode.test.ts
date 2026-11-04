@@ -13,6 +13,6 @@ it('does not claim a connection when the extension writes to a different bank', 
   expect(extensionMatchesPanel(local, 'http://127.0.0.1:5173')).toBe(true);
   expect(extensionMatchesPanel(cloud, 'http://127.0.0.1:4300')).toBe(false);
   expect(extensionMatchesPanel(local, 'https://lead-radar-jade.vercel.app')).toBe(false);
-  expect(extensionMatchesPanel(cloud, 'https://lead-radar-jade.vercel.app')).toBe(true);
+  expect(extensionMatchesPanel(cloud, 'https://lead-radar-jade.vercel.app')).toBe(false);
   expect(extensionMatchesPanel({ ...cloud, connected: false }, 'https://lead-radar-jade.vercel.app')).toBe(false);
 });

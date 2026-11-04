@@ -10,6 +10,7 @@ describe('phone normalization', () => {
     expect(normalizeIranianPhone('+98 912 345 6789')).toBe('09123456789');
     expect(normalizeIranianPhone('0098-933-111-2233')).toBe('09331112233');
     expect(normalizeIranianPhone('0912-345-6789')).toBe('09123456789');
+    expect(normalizeIranianPhone('\u200e۰۹۱۲۳۴۵۶۷۸۹\u200f')).toBe('09123456789');
   });
 
   it('extracts unique public phone numbers and ignores invalid ones', () => {
@@ -17,6 +18,29 @@ describe('phone normalization', () => {
       '09123456789', '02188776655',
     ]);
     expect(extractPhones('کد 12345 و شماره ناقص 0912')).toEqual([]);
+    expect(normalizeIranianPhone('قیمت 09123456789 تومان')).toBeNull();
+    expect(normalizeIranianPhone('0912XXX6789')).toBeNull();
+    expect(extractPhones('کد 10912345678999')).toEqual([]);
+    expect(extractPhones('۰۲۱ ۸۸۷۷۶۶۵۵، +98 912 345 6789')).toEqual(['02188776655', '09123456789']);
+  });
+
+  it('ignores numbers inside descriptions, comments and unrelated footer contacts', () => {
+    const page = extractPage(`<body><main><h1>فروشگاه نمونه</h1><div class="description">شناسه محصول 09123456789</div>
+      <div class="reviews"><a href="tel:09331112233">شماره کاربر</a></div><p>تلفن: 021-88776655</p></main>
+      <footer><a href="tel:09151112233">پشتیبانی سایت</a></footer></body>`, new URL('https://example.com/business'));
+    expect(page.phones).toEqual(['02188776655']);
+  });
+
+  it('never turns a browser-only map or directory into generic phone crawling', () => {
+    for (const value of ['https://balad.ir/p/sample', 'https://neshan.org/maps/places/sample', 'https://www.google.com/maps/place/sample', 'https://avval.ir/profile/sample']) {
+      expect(extractPage('<body><h1>فروشگاه</h1><a href="tel:09123456789">تماس</a></body>', new URL(value)).phones).toEqual([]);
+    }
+  });
+
+  it('does not register hidden contact modal or template data as a visible contact', () => {
+    const page = extractPage(`<body><h1>فروشگاه نمونه</h1><template><a href="tel:09123456789">تماس</a></template>
+      <div hidden><a href="tel:09331112233">تماس</a></div><div style="display: none"><p>تلفن: 02188776655</p></div></body>`, new URL('https://example.com/business'));
+    expect(page.phones).toEqual([]);
   });
 });
 

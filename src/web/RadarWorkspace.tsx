@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Download, Play, Radar, Phone, Square, Activity, CircleCheck, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Play, Radar, Phone, Square, Activity, CircleCheck, TriangleAlert, Search, MapPin, Globe2, Store, Map, SlidersHorizontal, LogIn, Puzzle, Trash2, CircleHelp, X, ExternalLink, Monitor } from 'lucide-react';
 import CloudCaptureView from './CloudCaptureView';
 import DataResetControls from './DataResetControls';
 import CaptureAlerts from './CaptureAlerts';
+import BusinessContactsView from './BusinessContactsView';
 import type { PausedCaptureRun } from '../shared/capture-alerts';
 import { browserCommand } from './browser-bridge';
 import { extensionMatchesPanel, usesCompanion, type BrowserMode } from '../shared/browser-mode';
-import type { Lead } from '../shared/types';
+import type { Lead, SourceCatalogItem } from '../shared/types';
+import { sourceCapabilities } from './source-capabilities';
 import './radar-workspace.css';
+import LocationFilters from './LocationFilters';
+import {resolveIranLocation} from '../shared/iran-geography';
 
 type Runtime={local:boolean};
 type Run=PausedCaptureRun;
-const cities=[['iran','کل ایران'],['tehran','تهران'],['qazvin','قزوین'],['rasht','رشت'],['karaj','کرج'],['mashhad','مشهد'],['isfahan','اصفهان'],['shiraz','شیراز'],['tabriz','تبریز'],['qom','قم'],['ahvaz','اهواز']];
 async function api<T=unknown>(path:string,body?:unknown):Promise<T>{
   const res=await fetch(path,{method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await res.json();if(!res.ok)throw new Error(data.error||'ارتباط ممکن نشد.');return data as T;
@@ -22,10 +25,15 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   const runtime=useMemo(()=>hostRuntime?{local:usesCompanion(hostRuntime.local,browserMode)}:null,[hostRuntime,browserMode]);
   const [connected,setConnected]=useState(false);
   const [topic,setTopic]=useState('');const [city,setCity]=useState('iran');
+  const [district,setDistrict]=useState('');
   const [source,setSource]=useState('divar');const [url,setUrl]=useState('');
   const [limit,setLimit]=useState(20);const [phone,setPhone]=useState('');
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');
+  const [activeTool,setActiveTool]=useState<'settings'|'login'|'extension'|'sources'|'cleanup'|'help'|null>(null);
+  const toolDialog=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(!activeTool)return;const previous=document.activeElement as HTMLElement|null;toolDialog.current?.querySelector<HTMLButtonElement>('button')?.focus();const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setActiveTool(null);if(event.key==='Tab'){const items=Array.from(toolDialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex="0"]')||[]).filter(item=>item.getClientRects().length);const first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}};document.addEventListener('keydown',escape);return()=>{document.removeEventListener('keydown',escape);previous?.focus();};},[activeTool]);
   const [progress,setProgress]=useState('');const [version,setVersion]=useState(0);
+  const [searchError,setSearchError]=useState('');
   const [includePublic,setIncludePublic]=useState(true);const [publicVisible,setPublicVisible]=useState(false);
   const [runs,setRuns]=useState<Run[]>([]);
   const [resultView,setResultView]=useState('all');
@@ -35,6 +43,11 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   const [installedVersion,setInstalledVersion]=useState('');
   const [sessionContext,setSessionContext]=useState('');
   const [companionCount,setCompanionCount]=useState(0);
+  const [catalog,setCatalog]=useState<SourceCatalogItem[]>([]);
+  const [contactAlert,setContactAlert]=useState<{source:string;message:string;url:string;pausedAt:string}|null>(null);
+  const mapSource=['google-maps','neshan','balad'].includes(source);
+  const capability=sourceCapabilities[source]!;
+  const contactAlertRun:Run|null=contactAlert?{id:`contact:${contactAlert.source}`,kind:'contact',status:'paused',source:contactAlert.source,message:contactAlert.message,url:contactAlert.url,pausedAt:contactAlert.pausedAt,resumable:true}:null;
   const checkLogin=async(useExtension=false)=>{
     setSessionContext(runtime?.local&&!useExtension?'مرورگر همراه محلی':'مرورگر شخصیِ دارای افزونه');
     if(runtime?.local&&!useExtension){const results=await Promise.allSettled(['divar','sheypoor'].map(site=>api<{source:string;state:string;message:string}>(`/api/companion/browser/${site}/login-status`,{})));setLoginStatus(results.map((result,index)=>result.status==='fulfilled'?result.value:{source:['divar','sheypoor'][index]!,state:'unknown',message:String(result.reason?.message||'بررسی ورود ممکن نشد')}));}
@@ -45,10 +58,11 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   const pausedRuns=latestRuns.filter(run=>run.status==='paused');
   const visibleSources=source==='all'?['divar','sheypoor']:[source];
   const publicContacts=publicLeads.filter(lead=>Boolean(lead.phone?.trim()));
-  const cityLabel=cities.find(c=>c[0]===city)?.[1]||'کل ایران';
+  const cityLabel=resolveIranLocation(city).label;
   useEffect(()=>{void api<Runtime>('/api/runtime').then(setHostRuntime).catch(error=>setMessage(error.message));},[]);
+  useEffect(()=>{void api<SourceCatalogItem[]>('/api/sources').then(setCatalog).catch(()=>{});},[]);
   useEffect(()=>{if(hostRuntime?.local)void api<{count:number}>('/api/companion/state').then(state=>setCompanionCount(state.count)).catch(()=>{});},[hostRuntime]);
-  useEffect(()=>{setConnected(false);setRuns([]);setProgress('در حال بررسی اتصال…');setLoginStatus([]);setSessionContext('');setInstalledVersion('');if(!runtime?.local)setSource(value=>value==='all'?'divar':value);},[runtime]);
+  useEffect(()=>{setConnected(false);setRuns([]);setContactAlert(null);setProgress('در حال بررسی اتصال…');setLoginStatus([]);setSessionContext('');setInstalledVersion('');if(!runtime?.local)setSource(value=>value==='all'?'divar':value);},[runtime]);
   useEffect(()=>{void fetch('/lead-radar-extension.json',{cache:'no-store'}).then(response=>response.json()).then(value=>{if(/^\d+(?:\.\d+){1,3}$/.test(value.version))setExtensionVersion(value.version);}).catch(()=>{});},[]);
   useEffect(()=>{
     if(!runtime)return;let alive=true;
@@ -58,9 +72,10 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
           await api('/api/companion/state');const history=await api<Run[]>('/api/companion/capture-runs');
           if(alive){setConnected(true);setLastSync(new Date().toLocaleTimeString('fa-IR'));setRuns(history);const latest=['divar','sheypoor'].map(site=>history.find(run=>run.source===site)).filter(Boolean) as Run[];setProgress(latest.map(run=>`${run.source==='divar'?'دیوار':'شیپور'}: ${run.message}`).join(' · ')||'آمادهٔ جست‌وجو');}
         }else{
-          const state=await browserCommand<{connected:boolean;endpoint?:string;version?:string;job?:Run}>('status');
+          const state=await browserCommand<{connected:boolean;endpoint?:string;version?:string;job?:Run;lastContactAlert?:{source:string;message:string;url:string;pausedAt:string;kind?:string}|null;configurationNotice?:string;searchError?:string}>('status');
           const matches=extensionMatchesPanel(state,location.origin);
-          if(alive){setConnected(matches);setInstalledVersion(state.version||'');setLastSync(new Date().toLocaleTimeString('fa-IR'));setRuns(matches&&state.job?[state.job]:[]);setProgress(!matches?'افزونه به این پنل متصل نیست؛ اتصال را در پایین صفحه تنظیم کن.':state.job?.message||'آمادهٔ جست‌وجو در Chrome فعلی');}
+          if(alive)setSearchError(matches?state.searchError||'':'');
+          if(alive){setConnected(matches);setInstalledVersion(state.version||'');setLastSync(new Date().toLocaleTimeString('fa-IR'));setRuns(matches&&state.job?[state.job]:[]);setContactAlert(matches&&state.lastContactAlert?.kind!=='queue'&&state.lastContactAlert&&!(state.job?.status==='paused'&&state.job.source===state.lastContactAlert.source)?state.lastContactAlert:null);setProgress(!matches?state.configurationNotice||'افزونه به این پنل متصل نیست؛ اتصال را در پایین صفحه تنظیم کن.':state.job?.message||'آمادهٔ جست‌وجو در Chrome فعلی');}
         }
       }catch{if(alive){setConnected(false);setProgress(runtime.local?'همراه محلی در دسترس نیست.':'این صفحه را در همان Chrome دارای افزونه باز کن؛ مرورگر جدا خودکار باز نمی‌شود.');}}
     };
@@ -72,17 +87,18 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   };
   const startSite=async(site:string)=>{
     if(!runtime)throw new Error('در حال آماده‌سازی پنل');
+    if(['google-maps','neshan','balad'].includes(site)){await browserCommand('search',{source:site,topic,city:city==='iran'?'':cityLabel});setVersion(v=>v+1);return;}
     if(runtime.local){
-      const result=await api<{url:string;tabs:Array<{index:number;url:string}>}>(`/api/companion/browser/${site}/${url&&source!=='all'?'navigate':'search'}`,url&&source!=='all'?{url}:{topic,city:cityLabel});
+      const result=await api<{url:string;tabs:Array<{index:number;url:string}>}>(`/api/companion/browser/${site}/${url&&source!=='all'?'navigate':'search'}`,url&&source!=='all'?{url}:{topic,city,district:site==='divar'?district:''});
       const index=result.tabs.find(tab=>tab.url===result.url)?.index;
       if(index===undefined)throw new Error('برگهٔ جست‌وجو پیدا نشد.');
       await api(`/api/companion/browser/${site}/extract`,{tabIndex:index,limit});
-    }else {const state=await browserCommand<{connected:boolean;endpoint?:string}>('status');if(!extensionMatchesPanel(state,location.origin))throw new Error('افزونه باید به همین پنل متصل باشد؛ بخش اتصال افزونه را باز کن.');await browserCommand('search',{source:site,topic,city,url,limit});}
+    }else {const state=await browserCommand<{connected:boolean;endpoint?:string}>('status');if(!extensionMatchesPanel(state,location.origin))throw new Error('افزونه باید به همین پنل متصل باشد؛ بخش اتصال افزونه را باز کن.');await browserCommand('search',{source:site,topic,city,url,limit,district:site==='divar'?district:''});}
     setVersion(v=>v+1);
   };
   const launch=async()=>{
     const tasks:Array<{label:string;run:()=>Promise<void>}>=[];
-    if(source!=='public')for(const site of source==='all'?['divar','sheypoor']:[source])tasks.push({label:site==='divar'?'دیوار':'شیپور',run:()=>startSite(site)});
+    if(source!=='public')for(const site of source==='all'?['divar','sheypoor']:[source])tasks.push({label:catalog.find(item=>item.id===site)?.label||site,run:()=>startSite(site)});
     const usePublic=source==='public'||includePublic;setPublicVisible(usePublic);
     if(usePublic)tasks.push({label:'منابع عمومی',run:()=>onPublicSearch(topic,cityLabel)});
     setMessage('در حال شروع منابع مستقل؛ هر منبع وضعیت و خروجی جدا دارد.');
@@ -108,35 +124,43 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
     }
     setMessage(errors.length?errors.join(' · '):'درخواست توقف تمام منابع ارسال شد.');
   };
-  return <div className="radar-workspace">
-    <section className="radar-hero">
-      <div className="radar-kicker"><Radar size={18}/> رادار یکپارچهٔ بازار ایران <span className={connected?'connected':''}>{connected?'مرورگر متصل':'نیازمند اتصال مرورگر'}</span></div>
-      <h1>یک موضوع. چند منبع. آگهی‌ها و تماس‌های ثبت‌شده.</h1>
-      <p>{runtime?.local?'مرورگر همراه با نشست جدا؛ ورود شخصی Chrome به این حالت منتقل نمی‌شود.':'جست‌وجو در همان Chrome دارای افزونه و ورود قبلی تو؛ بدون ساخت مرورگر جدا.'} صف جست‌وجو جزئیات آگهی‌ها را می‌گیرد؛ تماس کسب‌وکار یا تماس دارای رضایت را از آگهی انتخابی ثبت کن.</p>
-      {hostRuntime?.local&&<div className="radar-browser-mode"><label>مرورگر اجرا<select aria-label="مرورگر اجرا" value={browserMode} disabled={busy||activeRuns.length>0||pausedRuns.length>0} onChange={event=>{setBrowserMode(event.target.value as BrowserMode);setMessage('مرورگر و بانک نتایج تغییر کرد؛ داده‌های قبلی حذف نشده‌اند.');}}><option value="extension">Chrome خودم با افزونه — بدون مرورگر جدا</option><option value="companion">مرورگر همراه — نشست و بانک جدا</option></select></label><small>حالت همراه فقط با انتخاب خودت مرورگر جدا باز می‌کند.</small></div>}
-      {hostRuntime?.local&&!runtime?.local&&companionCount>0&&<p className="radar-message">{companionCount.toLocaleString('fa-IR')} آگهی قبلی در بانک همراه محفوظ است؛ برای دیدنشان «مرورگر همراه» را انتخاب کن. تغییر حالت هیچ داده‌ای را حذف نمی‌کند.</p>}
-      <div className="radar-overview" aria-label="وضعیت لحظه‌ای منابع"><div><Activity size={18}/><strong>{activeRuns.length.toLocaleString('fa-IR')}</strong><span>صف در حال اجرا</span></div><div className={pausedRuns.length?'needs-action':''}><TriangleAlert size={18}/><strong>{pausedRuns.length.toLocaleString('fa-IR')}</strong><span>صف منتظر اقدام</span></div><div><CircleCheck size={18}/><strong>{latestRuns.reduce((sum,run)=>sum+(Number(run.processed)||0),0).toLocaleString('fa-IR')}</strong><span>بررسی در آخرین صف‌ها</span></div><div><Radar size={18}/><strong>{runtime?.local?'محلی':'افزونه'}</strong><span>{connected&&lastSync?`آخرین اتصال ${lastSync}`:'در انتظار اتصال'}</span></div></div>
-      <form className="radar-launch" onSubmit={event=>{event.preventDefault();void perform(launch);}}>
-        <label>موضوع<input aria-label="موضوع" value={topic} onChange={event=>setTopic(event.target.value)} required minLength={2} placeholder="مثلاً موبایل، دوچرخه یا کابینت"/></label>
-        <label>شهر<select aria-label="شهر" value={city} onChange={event=>setCity(event.target.value)}>{cities.map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></label>
-        <label>منبع<select aria-label="منبع جست‌وجو" value={source} onChange={event=>setSource(event.target.value)}><option value="all" disabled={!runtime?.local}>دیوار + شیپور هم‌زمان (محلی)</option><option value="divar">دیوار</option><option value="sheypoor">شیپور</option><option value="public">منابع عمومی رادار</option></select></label>
-        <button type="submit" className="primary-button" disabled={busy||!runtime}><Play size={18}/> {busy?'در حال شروع…':'جست‌وجو و دریافت جزئیات'}</button>
-        <details><summary>فیلترهای بیشتر</summary><label>تعداد آگهی در هر سایت<input aria-label="تعداد آگهی در هر سایت" type="number" min={1} max={20} value={limit} onChange={event=>setLimit(Number(event.target.value))}/></label><p>سقف هر اجرا ۲۰ آگهی؛ حداقل فاصلهٔ بازکردن آگهی‌ها در هر سایت ۳۰ ثانیه، حتی بین اجراها. کپچا باعث توقف می‌شود.</p>{source!=='all'&&<label>لینک جست‌وجوی فیلترشده<input type="url" value={url} onChange={event=>setUrl(event.target.value)} placeholder="https://divar.ir/s/..."/></label>}</details>
+  const sourceOptions=[{id:'divar',label:'دیوار',Icon:Store},{id:'sheypoor',label:'شیپور',Icon:Store},{id:'google-maps',label:'گوگل مپ',Icon:Map},{id:'neshan',label:'نشان',Icon:MapPin},{id:'balad',label:'بلد',Icon:MapPin},{id:'public',label:'سایت‌های عمومی',Icon:Globe2},...(runtime?.local?[{id:'all',label:'دیوار + شیپور',Icon:Monitor}]:[])];
+  const toolOptions=[{id:'settings' as const,label:'تنظیمات',Icon:SlidersHorizontal},{id:'login' as const,label:'ورود سایت‌ها',Icon:LogIn},{id:'extension' as const,label:'افزونه',Icon:Puzzle},{id:'sources' as const,label:'منابع',Icon:Globe2},{id:'cleanup' as const,label:'پاک‌سازی',Icon:Trash2},{id:'help' as const,label:'راهنما',Icon:CircleHelp}];
+  return <div className="radar-workspace icon-workspace">
+    <section className="radar-hero search-studio">
+      <header className="studio-heading"><div><span className="studio-logo"><Radar size={25}/></span><div className="studio-title"><span>رادار لید · فضای کار محلی</span><h1>چی پیدا کنیم؟</h1></div></div><span className={`connection-chip ${connected?'connected':''}`} title={connected&&lastSync?`آخرین اتصال ${lastSync}`:progress}><i/>{connected?'متصل':'اتصال لازم'}</span></header>
+      {!connected&&runtime&&!runtime.local&&<div className="studio-connection-help" role="status"><Puzzle size={18}/><span>جست‌وجوی مرورگر به افزونهٔ متصل نیاز دارد.</span><button type="button" className="ghost-button" onClick={()=>setActiveTool('extension')}>راهنمای اتصال</button></div>}
+      <form className="studio-search" onSubmit={event=>{event.preventDefault();void perform(launch);}}>
+        <div className="studio-query"><Search size={22}/><input aria-label="موضوع" value={topic} onChange={event=>setTopic(event.target.value)} required minLength={2} placeholder="مثلاً کیف مدرسه…" autoComplete="off"/><button type="submit" className="primary-button" disabled={busy||!runtime}><Play size={18}/>{busy?'شروع…':'جست‌وجو'}</button></div>
+        <div className="studio-search-options"><LocationFilters city={city} onCityChange={value=>{setCity(value);setUrl('');}} district={district} onDistrictChange={value=>{setDistrict(value);setUrl('');}} allowDistrict={source==='divar'||source==='all'} disabled={busy}/></div>
+        <div className="source-picker" role="group" aria-label="منبع جست‌وجو">{sourceOptions.map(({id,label,Icon})=><button type="button" key={id} aria-pressed={source===id} onClick={()=>{setSource(id);setUrl('');}} disabled={busy}><Icon size={21}/><span>{label}</span><small>{sourceCapabilities[id]?.badge}</small>{source===id&&<CircleCheck size={13} className="source-selected"/>}</button>)}</div>
+        <div className="source-capability" role="note"><span className="capability-icon">{mapSource?<MapPin size={20}/>:source==='public'?<Globe2 size={20}/>:<Activity size={20}/>}</span><div><strong>{capability.title}</strong><p>{capability.detail}</p></div><span className="capability-badge">{capability.badge}</span></div>
       </form>
-      <div className="radar-presets"><span>موضوع‌های سریع</span>{['لوازم تحریر','کیف مدرسه','اسباب بازی','موبایل'].map(value=><button type="button" key={value} disabled={busy} onClick={()=>setTopic(value)}>{value}</button>)}</div>
-      {source!=='public'&&<label className="phone-only-control"><input type="checkbox" checked={includePublic} disabled={busy} onChange={event=>setIncludePublic(event.target.checked)}/> منابع عمومی رادار هم هم‌زمان فعال شوند</label>}
-      <div className="radar-progress" role="status"><span>{progress||'در حال بررسی اتصال…'}</span><button className="ghost-button" onClick={()=>void stop()}><Square size={14}/> توقف همه</button></div>
+      <footer className="studio-footer"><div className="studio-counters"><span title="صف‌های در حال اجرا"><Activity size={15}/><b>{activeRuns.length.toLocaleString('fa-IR')}</b> فعال</span><span className={pausedRuns.length?'needs-action':''} title="صف‌های منتظر اقدام"><TriangleAlert size={15}/><b>{pausedRuns.length.toLocaleString('fa-IR')}</b> منتظر</span><span title="آگهی‌های بررسی‌شده در آخرین صف‌ها"><CircleCheck size={15}/><b>{latestRuns.reduce((sum,run)=>sum+(Number(run.processed)||0),0).toLocaleString('fa-IR')}</b> بررسی</span></div><button className="tool-icon stop-tool" type="button" title="توقف همه" aria-label="توقف همه" onClick={()=>void stop()}><Square size={17}/></button></footer>
+      <nav className="studio-tools" aria-label="ابزارهای رادار">{toolOptions.map(({id,label,Icon})=><button type="button" key={id} className="tool-icon" title={label} aria-label={label} aria-haspopup="dialog" aria-expanded={activeTool===id} onClick={()=>setActiveTool(id)}><Icon size={18}/><span>{label}</span></button>)}</nav>
       {message&&<p className="radar-message" role="status">{message}</p>}
-      <div className="radar-progress"><button className="ghost-button" disabled={busy||!runtime} onClick={()=>void perform(()=>checkLogin())}>{runtime?.local?'بررسی ورود مرورگر همراه':'بررسی ورود قبلی دیوار و شیپور'}</button>{runtime?.local&&<button className="ghost-button" disabled={busy} onClick={()=>void perform(()=>checkLogin(true))}>بررسی ورود مرورگر شخصی با افزونه</button>}{installedVersion&&<span>نسخهٔ واقعاً نصب‌شده: {installedVersion}</span>}</div>
-      {sessionContext&&<small>محل بررسی: {sessionContext}</small>}
-      {loginStatus.map(site=><p className="radar-message" role="status" key={site.source}>{site.source==='divar'?'دیوار':'شیپور'}: {site.message}</p>)}
-      <CaptureAlerts runs={runs} busy={busy} onFocus={run=>void perform(async()=>{if(runtime?.local)await api(`/api/companion/capture-runs/${run.id}/focus`,{});else await browserCommand('focus');})} onResume={run=>void perform(async()=>{if(runtime?.local)await api(`/api/companion/capture-runs/${run.id}/resume`,{});else await browserCommand('resume');setMessage('ادامه از محل توقف درخواست شد؛ اگر کپچا باقی مانده باشد صف دوباره متوقف می‌شود.');})}/>
+      {searchError&&<p className="radar-message" role="alert"><TriangleAlert size={17}/> {searchError}</p>}
+      {(activeRuns.length>0||pausedRuns.length>0)&&<p className="studio-status" role="status">{progress}</p>}
+      <CaptureAlerts runs={contactAlertRun?[...runs,contactAlertRun]:runs} busy={busy} onFocus={run=>void perform(async()=>{if(run.kind==='contact')await browserCommand('focus-contact');else if(runtime?.local)await api(`/api/companion/capture-runs/${run.id}/focus`,{});else await browserCommand('focus');})} onResume={run=>void perform(async()=>{if(run.kind==='contact'){await browserCommand('focus-contact');await browserCommand('clear-contact-alert',{source:run.source,url:run.url});setContactAlert(null);setMessage('پس از حل چالش، ثبت تماس همان آگهی را دوباره بزن.');return;}if(runtime?.local)await api(`/api/companion/capture-runs/${run.id}/resume`,{});else await browserCommand('resume');setMessage('ادامهٔ صف درخواست شد.');})}/>
     </section>
-    <details className="panel radar-login"><summary><Phone size={16}/> ورود به دیوار و شیپور</summary><form onSubmit={event=>{event.preventDefault();void perform(login);}}><label>شمارهٔ همراه خودت<input type="tel" inputMode="tel" value={phone} onChange={event=>setPhone(event.target.value)} required autoComplete="tel" placeholder="0912…"/></label><button className="primary-button" disabled={busy||!runtime}>آماده‌کردن ورود هر دو سایت</button><p>کد پیامکی را در سایت اصلی وارد کن. نمایش و ثبت تماس یک آگهی همچنان نیازمند اقدام و تأیید خودت است.</p></form></details>
-    <div className="radar-connect panel"><div><strong>افزونهٔ مرورگر {extensionVersion&&<span dir="ltr">{extensionVersion}</span>}</strong><p>{!connected?(runtime?.local?'همراه محلی را با npm run companion اجرا کن.':'پنل را در Chrome دارای افزونه باز کن؛ افزونه باید به همین آدرس متصل باشد.'):runtime?.local?'همراه محلی متصل است؛ بانک آن از بانک افزونه جداست.':'افزونه به همین پنل متصل است.'}</p><details><summary>روش به‌روزرسانی</summary><p>فایل‌های بسته را در همان پوشه جایگزین کن، در chrome://extensions دکمهٔ Reload را بزن و برگه‌های سایت و پنل را تازه کن. دانلود بسته به‌تنهایی افزونهٔ نصب‌شده را تغییر نمی‌دهد.</p></details></div><a className="primary-button" href="/lead-radar-extension.zip" download><Download size={16}/> دانلود آخرین افزونه</a></div>
-    {runtime&&<section className="panel radar-cleanup"><h2>مدیریت بانک و حذف همهٔ اطلاعات</h2><DataResetControls localMode={runtime.local} onChanged={()=>{setVersion(v=>v+1);onChanged();}}/></section>}
-    {source==='all'&&<nav className="radar-result-tabs" aria-label="نمایش نتایج منابع">{[['all','هر دو سایت'],['divar','فقط دیوار'],['sheypoor','فقط شیپور']].map(([value,label])=><button type="button" key={value} aria-pressed={resultView===value} onClick={()=>setResultView(value!)}>{label}</button>)}</nav>}
-    {source!=='public'&&runtime&&visibleSources.map(site=><section className="source-workspace" key={site} hidden={source==='all'&&resultView!=='all'&&resultView!==site}><h2>{site==='divar'?'دیوار':'شیپور'} · آگهی‌ها و اطلاعات تماس</h2><CloudCaptureView key={`${runtime.local}:${version}:${site}`} localMode={runtime.local} sourceFilter={site}/></section>)}
-    {(source==='public'||publicVisible)&&<section className="panel public-results"><div className="capture-results-heading"><h2>شماره‌های منابع عمومی ({publicContacts.length.toLocaleString('fa-IR')})</h2><a className="primary-button" href={`/api/export.xlsx${campaignId?`?campaignId=${campaignId}`:''}`}><Download size={16}/> دریافت اکسل</a></div>{publicContacts.length?publicContacts.map(lead=><article key={lead.id}><div><h3>{lead.title}</h3><span>{lead.city} · {lead.source}</span></div><a href={`tel:${lead.phone}`} dir="ltr">{lead.phone}</a><a href={lead.url} target="_blank" rel="noreferrer">مشاهدهٔ آگهی</a></article>):<p>هنوز شمارهٔ عمومی در این پویش یافت نشده است.</p>}</section>}
+    {activeTool&&<div className="studio-dialog-backdrop" onClick={()=>setActiveTool(null)}><div className="studio-dialog" ref={toolDialog} role="dialog" aria-modal="true" aria-labelledby="studio-dialog-title" onClick={event=>event.stopPropagation()}><header><h2 id="studio-dialog-title">{toolOptions.find(tool=>tool.id===activeTool)?.label}</h2><button className="tool-icon" type="button" aria-label="بستن" title="بستن" onClick={()=>setActiveTool(null)}><X size={20}/></button></header>
+      {message&&<p className="radar-message" role="status">{message}</p>}
+      {activeTool==='settings'&&<div className="studio-settings">
+        {hostRuntime?.local&&<label><Monitor size={17}/> مرورگر<select aria-label="مرورگر اجرا" value={browserMode} disabled={busy||activeRuns.length>0||pausedRuns.length>0} onChange={event=>{setBrowserMode(event.target.value as BrowserMode);setMessage('مرورگر تغییر کرد؛ بانک قبلی محفوظ است.');}}><option value="extension">Chrome خودم + افزونه</option><option value="companion">مرورگر همراه · بانک جدا</option></select></label>}
+        <label>تعداد آگهی<input aria-label="تعداد آگهی در هر سایت" type="number" min={1} max={20} value={limit} onChange={event=>setLimit(Number(event.target.value))}/></label>
+        {source!=='all'&&<label>لینک جست‌وجوی فیلترشده<input aria-label="لینک جست‌وجوی فیلترشده" type="url" dir="ltr" value={url} onChange={event=>setUrl(event.target.value)} placeholder="https://divar.ir/s/…"/></label>}
+        {source!=='public'&&<label className="phone-only-control"><input type="checkbox" checked={includePublic} disabled={busy} onChange={event=>setIncludePublic(event.target.checked)}/> منابع عمومی هم اجرا شوند</label>}
+        <small>{runtime?.local?'سقف ۲۰ آگهی در هر اجرا؛ فاصلهٔ حداقل ۳۰ ثانیه.':'افزونه: حداکثر ۲۰ درخواست در ساعت برای هر سایت؛ فاصلهٔ حداقل ۳۰ ثانیه.'} کپچا با هشدار و حل دستی.</small>
+      </div>}
+      {activeTool==='login'&&<div className="studio-settings"><button className="ghost-button" disabled={busy||!runtime} onClick={()=>void perform(()=>checkLogin())}><CircleCheck size={17}/> بررسی ورود</button>{runtime?.local&&<button className="ghost-button" disabled={busy} onClick={()=>void perform(()=>checkLogin(true))}>بررسی افزونهٔ Chrome</button>}{sessionContext&&<small>{sessionContext}</small>}{installedVersion&&<small>افزونهٔ نصب‌شده: {installedVersion}</small>}{loginStatus.map(site=><p className="radar-message" key={site.source} role="status">{site.source==='divar'?'دیوار':'شیپور'}: {site.message}</p>)}<form onSubmit={event=>{event.preventDefault();void perform(login);}}><label>شمارهٔ همراه خودت<input type="tel" inputMode="tel" dir="ltr" value={phone} onChange={event=>setPhone(event.target.value)} required autoComplete="tel" placeholder="0912…"/></label><button className="primary-button" disabled={busy||!runtime}><LogIn size={17}/> آماده‌کردن ورود</button><small>کد پیامکی فقط در سایت اصلی.</small></form></div>}
+      {activeTool==='extension'&&<div className="studio-settings"><div className="extension-symbol"><Puzzle size={36}/></div><h3>افزونهٔ رادار {extensionVersion}</h3>{installedVersion&&<p>نسخهٔ فعال در این مرورگر: <b dir="ltr">{installedVersion}</b>{extensionVersion&&installedVersion!==extensionVersion?' · نسخهٔ نصب‌شده با بستهٔ جدید متفاوت است.':''}</p>}<a className="primary-button" href="/lead-radar-extension.zip" download><Download size={17}/> دریافت افزونهٔ جدید</a><ol className="connection-steps"><li>ZIP را در پوشهٔ افزونهٔ نصب‌شده جایگزین کن.</li><li>در <b dir="ltr">chrome://extensions</b> روی Reload بزن.</li><li>پنل و برگه‌های سایت را در همان Chrome تازه کن.</li><li>در «بانک آگهی‌ها»، اتصال را برقرار کن.</li></ol><small>با کلیک روی دکمهٔ قرمز سایت، فقط شماره در سایت نمایش داده می‌شود. ثبت در بانک با «ثبت تماس» رادار انجام می‌شود؛ ذخیرهٔ موفق باید صریحاً تأیید شود.</small></div>}
+      {activeTool==='sources'&&<div className="radar-source-grid">{catalog.map(item=><a key={item.id} href={item.homepage} target="_blank" rel="noreferrer"><strong><Globe2 size={16}/>{item.label}<ExternalLink size={12}/></strong><span>{item.capabilityLabel}</span></a>)}</div>}
+      {activeTool==='cleanup'&&runtime&&<DataResetControls localMode={runtime.local} onChanged={()=>{setVersion(v=>v+1);onChanged();}}/>}
+      {activeTool==='help'&&<div className="studio-settings studio-help"><p><Search size={20}/><span>موضوع و شهر را انتخاب کن.</span></p><p><Store size={20}/><span>منبع را بزن و جست‌وجو را شروع کن.</span></p><p><Phone size={20}/><span>تماسِ آگهی انتخاب‌شده را از کارت آن ثبت کن.</span></p><p><Download size={20}/><span>اکسل را از نوار بالای صفحه بگیر.</span></p><small>جزئیات آگهی با شمارهٔ ثبت‌شده متفاوت است. کپچا دستی حل می‌شود؛ اعلان و صدا را فعال کن.</small>{companionCount>0&&<small>{companionCount.toLocaleString('fa-IR')} آگهی در بانک همراه محفوظ است؛ از تنظیمات مرورگر به آن برو.</small>}</div>}
+    </div></div>}
+    {source==='all'&&<nav className="radar-result-tabs" aria-label="نمایش نتایج منابع">{[['all','هر دو سایت'],['divar','دیوار'],['sheypoor','شیپور']].map(([value,label])=><button type="button" key={value} aria-pressed={resultView===value} onClick={()=>setResultView(value!)}>{label}</button>)}</nav>}
+    {mapSource&&<BusinessContactsView key={source} embedded initialSource={source as 'google-maps'|'neshan'|'balad'} initialTopic={topic} initialCity={city==='iran'?'':cityLabel}/>}
+    {source!=='public'&&!mapSource&&runtime&&visibleSources.map(site=><section className="source-workspace" key={site} hidden={source==='all'&&resultView!=='all'&&resultView!==site}><h2><Store size={18}/>{site==='divar'?'دیوار':'شیپور'} <span>نتایج</span></h2><CloudCaptureView key={`${runtime.local}:${version}:${site}`} localMode={runtime.local} sourceFilter={site}/></section>)}
+    {(source==='public'||publicVisible)&&<section className="panel public-results"><div className="capture-results-heading"><h2><Globe2 size={18}/> تماس‌های عمومی <span>{publicContacts.length.toLocaleString('fa-IR')}</span></h2><a className="ghost-button" aria-label="اکسل تماس‌های عمومی" title="اکسل تماس‌های عمومی" href={`/api/export.xlsx${campaignId?`?campaignId=${campaignId}`:''}`}><Download size={17}/><span>اکسل</span></a></div>{publicContacts.length?publicContacts.map(lead=><article key={lead.id}><div><h3>{lead.title}</h3><span>{lead.city} · {lead.source}</span></div><a href={`tel:${lead.phone}`} dir="ltr">{lead.phone}</a><a href={lead.url} aria-label={`مشاهدهٔ ${lead.title}`} title="صفحهٔ منبع" target="_blank" rel="noreferrer"><ExternalLink size={17}/></a></article>):<div className="studio-empty"><Phone size={25}/><p>هنوز تماسی ثبت نشده</p></div>}</section>}
   </div>;
 }

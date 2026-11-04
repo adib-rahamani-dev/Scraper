@@ -8,7 +8,8 @@ import type { BuiltInSourceId, Lead, SourceId } from '../shared/types.js';
 import { cancelRun, runNow, startRun } from './crawler.js';
 import { db, createCampaign, createProject, createRun, dashboard, getCampaign, getProject, getRun, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, updateLeadStatus } from './db.js';
 import { validatePublicUrl } from './policy.js';
-import { buildSourceSearchUrl, normalizeCity, normalizeTopic, sourceCatalog } from './source-catalog.js';
+import { buildSourceSearchUrl, normalizeCity, normalizeTopic, sourceCatalog, sourceSearchPlan } from './source-catalog.js';
+import { iranCities, provinces } from '../shared/iran-geography.js';
 import { capturedCsv, extensionTokenStatus, importCapturedAds, issueExtensionToken, listCapturedAds, revokeExtensionTokens, saveCapturedBatch, saveCapturedContact, updateCapturedAd, validExtensionToken } from './cloud-capture.js';
 import { createCaptureRun, listCaptureRuns, updateCaptureRun } from '../shared/capture-data.js';
 import { adsWorkbook, type ExportAd } from './excel-export.js';
@@ -19,14 +20,21 @@ import { updateRun, setProjectStatus } from './db.js';
 import { dataResetStatus, resetData, restoreData } from '../shared/data-reset.js';
 import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts, type HistoryTable } from '../shared/history.js';
+import { ensureBusinessContactSchema, enrichBusinessLeads, saveBusinessContact, listBusinessContacts, businessContactExportAds } from './business-intake.js';
+import { databaseBackup } from './local-backup.js';
+import { filterExportLeads } from './lead-query.js';
+import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
 
 const app = express();
+let stopDesktop=()=>{};
 const port = Number(process.env.PORT ?? 4300);
-const isVercel = Boolean(process.env.VERCEL);
+const companionBase='http://127.0.0.1:'+Number(process.env.COMPANION_PORT??4311);
+const isVercel = false;
+ensureBusinessContactSchema(db);
 
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: ['http://127.0.0.1:5173', 'http://localhost:5173'] }));
+app.use(cors({ origin: ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://127.0.0.1:4300', 'http://localhost:4300'] }));
 app.use(express.json({ limit: '2mb' }));
 let databaseQueue=Promise.resolve();
 app.use('/api',async(request,response,next)=>{
@@ -38,7 +46,12 @@ app.use('/api',async(request,response,next)=>{
   try{await refreshDatabase();if(response.destroyed){done();return;}next();}catch{response.status(503).json({error:'پایگاه ابری فعلاً در دسترس نیست؛ دادهٔ خالی جایگزین آن نشده است.'});}
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'lead-radar', time: new Date().toISOString() }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'lead-radar', runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development', time: new Date().toISOString() }));
+app.post('/api/desktop/shutdown',(request,response)=>{
+  if(!process.env.LEAD_RADAR_CONTROL_TOKEN||request.get('x-desktop-token')!==process.env.LEAD_RADAR_CONTROL_TOKEN)return response.status(403).json({error:'Not authorized'});
+  response.once('finish',()=>stopDesktop());response.json({ok:true});
+});
+installDesktopUpdateGate(app,()=>dataResetStatus(db,'main').active);
 
 const passwordHash = process.env.APP_PASSWORD_SHA256;
 const sessionSecret = process.env.APP_SESSION_SECRET;
@@ -62,10 +75,45 @@ function isAuthenticated(request: express.Request): boolean {
   return equalHex(signature, expected);
 }
 
+const failedLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = failedLoginAttempts.get(ip);
+  if (!entry) return true;
+  if (now > entry.resetAt) {
+    failedLoginAttempts.delete(ip);
+    return true;
+  }
+  return entry.count < 5;
+}
+
+function recordFailedAttempt(ip: string): void {
+  const now = Date.now();
+  const entry = failedLoginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    failedLoginAttempts.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  } else {
+    entry.count++;
+  }
+}
+
+function clearFailedAttempts(ip: string): void {
+  failedLoginAttempts.delete(ip);
+}
+
 app.post('/api/auth/login', (request, response) => {
+  const ip = request.ip || 'local';
+  if (!checkRateLimit(ip)) {
+    return response.status(429).json({ error: 'تعداد تلاش‌های ناموفق بیش از حد مجاز است. لطفاً ۵ دقیقه دیگر دوباره تلاش کنید.' });
+  }
   if (!authConfigured) return response.status(isVercel ? 503 : 200).json(isVercel ? { error: 'ورود مدیریتی هنوز تنظیم نشده است.' } : { ok: true });
   const submittedHash = createHash('sha256').update(String(request.body?.password ?? '')).digest('hex');
-  if (!equalHex(submittedHash, passwordHash!)) return response.status(401).json({ error: 'رمز ورود نادرست است.' });
+  if (!equalHex(submittedHash, passwordHash!)) {
+    recordFailedAttempt(ip);
+    return response.status(401).json({ error: 'رمز ورود نادرست است.' });
+  }
+  clearFailedAttempts(ip);
   const expires = Date.now() + sessionLifetime;
   const signature = createHmac('sha256', sessionSecret!).update(String(expires)).digest('hex');
   response.cookie(sessionCookie, `${expires}.${signature}`, { httpOnly: true, secure: isVercel, sameSite: 'strict', maxAge: sessionLifetime, path: '/' });
@@ -77,6 +125,15 @@ app.use('/api/extension', (request, response, next) => {
   next();
 });
 app.get('/api/extension/ping', (_request, response) => response.json({ ok: true }));
+app.get('/api/extension/locations', (_request,response)=>response.json({provinces,cities:iranCities}));
+app.post('/api/extension/search-plan',(request,response)=>{
+  try{const body=request.body??{};if(!['divar','sheypoor'].includes(body.source))throw new Error('منبع نامعتبر است.');response.json(sourceSearchPlan(body.source,body.topic,body.city,body.district));}
+  catch(error){response.status(400).json({error:error instanceof Error?error.message:'محدوده معتبر نیست.'});}
+});
+app.post('/api/extension/business-contact', async(request,response)=>{
+  try {const result=saveBusinessContact(db,request.body);response.json({saved:true,id:result.contact.id,duplicate:result.duplicate});}
+  catch(error){response.status(400).json({error:error instanceof Error?error.message:'ثبت تماس کسب‌وکار ممکن نشد.'});}
+});
 app.post('/api/extension/runs',async(request,response)=>{
   try{const run=createCaptureRun(db,'captured_ads',request.body?.source,request.body);await persistDatabase();response.json(run);}
   catch(error){response.status(400).json({error:error instanceof Error?error.message:'ساخت اجرا ممکن نشد.'});}
@@ -112,7 +169,20 @@ app.post('/api/auth/logout', (_request, response) => {
 });
 
 app.get('/api/dashboard', (_request, response) => response.json(dashboard()));
-app.get('/api/runtime',(_request,response)=>response.json({local:!isVercel}));
+app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.6.0'}));
+app.get('/api/business-contacts', (request,response)=>response.json(listBusinessContacts(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')})));
+app.post('/api/business-contacts',(request,response)=>{
+  try{const result=saveBusinessContact(db,request.body);response.status(result.duplicate?200:201).json(result);}
+  catch(error){response.status(400).json({error:error instanceof Error?error.message:'ثبت کسب‌وکار ممکن نشد.'});}
+});
+app.get('/api/business-contacts/export.xlsx',async(request,response)=>{
+  try{const contacts=businessContactExportAds(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')});response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-business.xlsx"');response.send(await adsWorkbook(contacts,'تماس‌های عمومی کسب‌وکارها'));}
+  catch(error){response.status(400).json({error:error instanceof Error?error.message:'خروجی ساخته نشد.'});}
+});
+app.get('/api/backup.sqlite',async(_request,response)=>{
+  try{const bytes=await databaseBackup(db);response.setHeader('content-type','application/vnd.sqlite3');response.setHeader('content-disposition',`attachment; filename="lead-radar-backup-${new Date().toISOString().slice(0,10)}.sqlite"`);response.send(bytes);}
+  catch{response.status(503).json({error:'ساخت پشتیبان سازگار ممکن نشد؛ هیچ اطلاعاتی تغییر نکرد.'});}
+});
 app.get('/api/data/status',(_request,response)=>response.json(dataResetStatus(db,'main')));
 for(const [action,handler] of [['reset',resetData],['restore',restoreData]] as const)app.post(`/api/data/${action}`,async(request,response)=>{
   try{const result=handler(db,'main',request.body??{});await persistDatabase();response.json(result);}catch(error){response.status(400).json({error:error instanceof Error?error.message:'تغییر بانک ممکن نشد.'});}
@@ -120,7 +190,7 @@ for(const [action,handler] of [['reset',resetData],['restore',restoreData]] as c
 app.use('/api/companion',async(request,response)=>{
   if(isVercel)return response.status(400).json({error:'در نسخهٔ آنلاین از افزونه استفاده کن.'});
   if(!/^\/(?:state|capture-runs(?:\/history(?:\/(?:delete|restore))?|\/[a-z0-9-]+\/(?:cancel|resume|focus))?|listings(?:\/\d+(?:\/(?:enrich|reveal-contact))?)?|export\.(?:csv|xlsx)|data\/(?:status|reset|restore)|browser\/(?:divar|sheypoor)\/(?:search|navigate|open-ad|login|login-status|tabs|extract|capture-contact))$/.test(request.path))return response.status(404).json({error:'مسیر نامعتبر است.'});
-  try{const target=new URL('http://127.0.0.1:4311/api'+request.url);const result=await fetch(target,{method:request.method,headers:{'content-type':'application/json'},body:['GET','HEAD'].includes(request.method)?undefined:JSON.stringify(request.body??{}),signal:AbortSignal.timeout(60000)});
+  try{const target=new URL(companionBase+'/api'+request.url);const result=await fetch(target,{method:request.method,headers:{'content-type':'application/json'},body:['GET','HEAD'].includes(request.method)?undefined:JSON.stringify(request.body??{}),signal:AbortSignal.timeout(60000)});
     response.status(result.status);for(const name of ['content-type','content-disposition']){const value=result.headers.get(name);if(value)response.setHeader(name,value);}response.send(Buffer.from(await result.arrayBuffer()));
   }catch{response.status(503).json({error:'همراه مرورگر فعال نیست. npm run companion را اجرا کن.'});}
 });
@@ -182,12 +252,13 @@ app.post('/api/campaigns/topic', async (request, response) => {
     if (body.complianceAccepted !== true) return response.status(400).json({ error: 'پذیرش قوانین استفاده مسئولانه الزامی است.' });
     const topic = normalizeTopic(body.topic);
     const city = normalizeCity(body.city);
-    const allowed = new Set(sourceCatalog.map((source) => source.id));
-    const requested = Array.isArray(body.sources) ? body.sources.map(String) : sourceCatalog.map((source) => source.id);
+    const allowed = new Set(sourceCatalog.filter(source=>source.access==='public-phone').map((source) => source.id));
+    const requested = Array.isArray(body.sources) ? body.sources.map(String) : [...allowed];
     const sourceIds = [...new Set(requested.filter((source): source is BuiltInSourceId => allowed.has(source as BuiltInSourceId)))];
-    if (!sourceIds.length) return response.status(400).json({ error: 'حداقل یک منبع باید انتخاب شود.' });
-    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 40, Number(body.maxPages ?? (isVercel ? 7 : 40))));
+    if (!sourceIds.length) return response.status(400).json({ error: 'منبع خودکار عمومی انتخاب نشده؛ برای دیوار، شیپور و نقشه‌ها از مرورگر استفاده کن.' });
+    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 100, Number(body.maxPages ?? (isVercel ? 7 : 40))));
     const campaign = createCampaign({ topic, city, region: String(body.region ?? '').trim().slice(0, 80), sources: sourceIds });
+    const defaultDelay = Math.max(5_000, Math.min(30_000, Number(body.delayMs ?? 10_000)));
     const projects = sourceIds.map((sourceId) => {
       const source = sourceCatalog.find((item) => item.id === sourceId)!;
       const targetUrl = validatePublicUrl(buildSourceSearchUrl(sourceId, topic, city)).toString();
@@ -199,7 +270,7 @@ app.post('/api/campaigns/topic', async (request, response) => {
         city: city === 'کل ایران' ? '' : city,
         keywords: [topic],
         maxPages,
-        delayMs: 20_000,
+        delayMs: defaultDelay,
       });
     });
     const runs = projects.map((project) => {
@@ -246,7 +317,7 @@ app.post('/api/projects', async (request, response) => {
     const source = allowedSources.includes(body.source as SourceId) ? body.source as SourceId : 'auto';
     const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 12) : String(body.keywords ?? '').split(/[،,]/).map((item) => item.trim()).filter(Boolean).slice(0, 12);
     const maxPages = Math.max(1, Math.min(isVercel ? 7 : 200, Number(body.maxPages ?? (isVercel ? 7 : 25))));
-    const delayMs = Math.max(20_000, Math.min(30_000, Number(body.delayMs ?? 20_000)));
+    const delayMs = Math.max(5_000, Math.min(30_000, Number(body.delayMs ?? 10_000)));
     const project = createProject({ name, targetUrl, source, city: String(body.city ?? '').trim().slice(0, 80), keywords, maxPages, delayMs });
     await persistDatabase();
     response.status(201).json(project);
@@ -286,7 +357,7 @@ app.post('/api/runs/:id/cancel', async (request, response) => {
 app.get('/api/leads', (request, response) => {
   const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
   const campaignId = request.query.campaignId ? Number(request.query.campaignId) : undefined;
-  response.json(listLeads({ projectId, campaignId, search: String(request.query.search ?? ''), status: request.query.status ? String(request.query.status) : undefined, limit: Number(request.query.limit ?? 300) }));
+  response.json(enrichBusinessLeads(db,listLeads({ projectId, campaignId, search: String(request.query.search ?? ''), status: request.query.status ? String(request.query.status) : undefined, limit: Number(request.query.limit ?? 300) })));
 });
 for(const [action,handler] of [['clear',clearLeadBank],['restore',restoreLeadBank]] as const)app.post(`/api/leads/bank/${action}`,async(request,response)=>{
   try{const result=handler(db,request.body??{});await persistDatabase();response.json(result);}catch(error){response.status(400).json({error:error instanceof Error?error.message:'تغییر بانک سرنخ‌ها ممکن نشد.'});}
@@ -320,19 +391,19 @@ app.get('/api/export.csv', (request, response) => {
   const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
   sendCsv(response, listLeads({ projectId, limit: 100_000 }), 'lead-radar');
 });
-app.get('/api/export/all.xlsx',async(_request,response)=>{
+app.get('/api/export/all.xlsx',async(request,response)=>{
   try {
     const count=Number((db.prepare('SELECT COUNT(*) n FROM leads').get() as {n:number}).n);
     if(count>100000)throw new Error('بانک منابع عمومی بیش از سقف خروجی یکجا است؛ خروجی ناقص ساخته نشد.');
-    const groups=[{origin:'منابع عمومی',ads:listLeads({limit:100000}).map(lead=>({...lead,topic:lead.category,region:'',price:'',description:'',note:'',saved_at:lead.discoveredAt}))},{origin:'بانک افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
-    if(!isVercel){
+    const groups=[{origin:'بانک محلی تماس‌های عمومی',ads:enrichBusinessLeads(db,listLeads({limit:100000})).map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,contact_source:lead.contactSource||'public-html',website:lead.website||'',address:lead.address||'',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))},{origin:'بانک محلی افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
+    if(request.query.includeCompanion==='1'){
       groups.push({origin:'مرورگر محلی',ads:await companionExportAds()});
     }
     const bytes=await adsWorkbook(combineExportAds(groups),'خروجی کلی تمام بانک‌ها');
     response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-all.xlsx"');response.send(bytes);
   }catch(error){response.status(503).json({error:error instanceof Error&&/خروجی|بانک|داده/.test(error.message)?error.message:'همراه محلی در دسترس نیست؛ آن را اجرا کن تا خروجی کلی کامل ساخته شود.'});}
 });
-app.get('/api/export.xlsx',async(request,response)=>{const leads=listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000});response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(leads.map(lead=>({...lead,topic:lead.category,region:'',price:'',description:'',note:'',saved_at:lead.discoveredAt}))));});
+app.get('/api/export.xlsx',async(request,response)=>{const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000})),request.query);response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(leads.map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,website:lead.website||'',address:lead.address||'',contact_source:lead.contactSource||'public-html',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))));});
 
 app.get('/api/campaigns/:id/export.csv', (request, response) => {
   const campaign = getCampaign(Number(request.params.id));
@@ -353,6 +424,7 @@ app.use((error: Error, _request: express.Request, response: express.Response, _n
 
 if (!isVercel) {
   const server = app.listen(port, '127.0.0.1', () => console.log(`Lead Radar API: http://127.0.0.1:${port}`));
+  stopDesktop=()=>server.close(()=>{db.close();process.exit(0);});
   server.ref();
 }
 

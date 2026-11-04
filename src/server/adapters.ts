@@ -23,7 +23,7 @@ const adapters: SourceAdapter[] = [
   },
   {
     id: 'iran-tejarat', label: 'ایران تجارت',
-    matches: (url) => /(^|\.)irantejarat\.com$/i.test(url.hostname),
+    matches: (url) => /(^|\.)(?:iran-tejarat|irantejarat)\.com$/i.test(url.hostname),
     isLikelyDetail: (url) => /\/Ads\d+\/Sch\d+\//i.test(url.pathname),
     // Search-result cards already expose a public phone and their exact ad URL.
     // Detail pages also contain unrelated sidebar/footer phone numbers, so only
@@ -35,6 +35,23 @@ const adapters: SourceAdapter[] = [
     matches: (url) => /(^|\.)niyazban\.ir$/i.test(url.hostname),
     isLikelyDetail: (url) => /\/v\//.test(url.pathname),
     shouldFollow: (url) => /\/search|\/c\/|\/v\//.test(url.pathname),
+  },
+  {
+    id: 'google-maps', label: 'Google Maps',
+    matches: (url) => ['google.com', 'www.google.com', 'maps.google.com'].includes(url.hostname.toLowerCase()) && (url.hostname === 'maps.google.com' || url.pathname.startsWith('/maps')),
+    isLikelyDetail: () => false, shouldFollow: () => false,
+  },
+  {
+    id: 'neshan', label: 'نشان', matches: (url) => ['neshan.org', 'www.neshan.org'].includes(url.hostname.toLowerCase()),
+    isLikelyDetail: () => false, shouldFollow: () => false,
+  },
+  {
+    id: 'balad', label: 'بلد', matches: (url) => ['balad.ir', 'www.balad.ir'].includes(url.hostname.toLowerCase()),
+    isLikelyDetail: () => false, shouldFollow: () => false,
+  },
+  {
+    id: 'avval', label: 'کتاب اول', matches: (url) => ['avval.ir', 'www.avval.ir'].includes(url.hostname.toLowerCase()),
+    isLikelyDetail: () => false, shouldFollow: () => false,
   },
   {
     id: 'niaz', label: 'نیاز',

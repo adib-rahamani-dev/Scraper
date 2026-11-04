@@ -14,7 +14,7 @@ export async function openBrowser(source: BrowserSource): Promise<BrowserContext
   const launching = launches.get(source);
   if (launching) return launching;
   const start = (async () => {
-    const profile = resolve('data/browser-profiles', source);
+    const profile = resolve(process.env.BROWSER_PROFILE_PATH||'data/browser-profiles', source);
     mkdirSync(profile, { recursive: true });
     let context: BrowserContext;
     try {
@@ -108,11 +108,18 @@ export function selectedPage(source: BrowserSource, tabIndex: number): Page {
   return page;
 }
 
-export async function navigateSearch(source: BrowserSource, url: string): Promise<string> {
+export async function navigateSearch(source: BrowserSource, url: string, filters?:{selectCity:boolean;cityName:string;cityLabel:string;province:string;district:string}): Promise<string> {
   const context = await openBrowser(source);
   const page = context.pages().at(-1) ?? await context.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await page.bringToFront();
+  if(filters){
+    await page.evaluate(readFileSync(resolve('extension/page-reader.js'),'utf8'));
+    await page.evaluate(readFileSync(resolve('extension/location-controls.js'),'utf8'));
+    await page.evaluate(async value=>{
+      await (globalThis as unknown as {LeadRadarLocationControls:{apply:(filters:typeof value)=>Promise<unknown>}}).LeadRadarLocationControls.apply(value);
+    },filters);
+  }
   return page.url();
 }
 

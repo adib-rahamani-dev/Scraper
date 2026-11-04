@@ -1,4 +1,6 @@
-export type BuiltInSourceId = 'divar' | 'sheypoor' | 'iran-tejarat' | 'niyazban';
+export type MapSourceId = 'google-maps' | 'neshan' | 'balad';
+
+export type BuiltInSourceId = 'divar' | 'sheypoor' | 'iran-tejarat' | 'niyazban' | MapSourceId | 'avval';
 
 export type SourceId = 'auto' | BuiltInSourceId | 'niaz' | 'generic';
 
@@ -8,7 +10,10 @@ export type SourceCatalogItem = {
   description: string;
   homepage: string;
   supportsCity: boolean;
-  access: 'public-phone' | 'manual-only';
+  access: 'public-phone' | 'manual-only' | 'browser-only';
+  captureMode: 'browser-metadata' | 'public-html' | 'selected-business' | 'directory-review';
+  capabilityLabel: string;
+  searchMethod: 'url' | 'onsite';
 };
 
 export type TopicCampaignResult = {
@@ -64,6 +69,45 @@ export type Lead = {
   status: 'new' | 'qualified' | 'contacted' | 'excluded';
   isBusiness: boolean;
   discoveredAt: string;
+  description?: string;
+  address?: string;
+  website?: string;
+  contactSource?: string;
+  contactBasis?: string;
+  verifiedAt?: string;
+  provenance?: BusinessContactProvenance[];
+};
+
+export type BusinessContactProvenance = {
+  source: MapSourceId;
+  url: string;
+  title: string;
+  observedAt: string;
+  contactSource: 'visible-public-business';
+};
+
+export type BusinessContactInput = {
+  source: MapSourceId;
+  title: string;
+  url: string;
+  phone: string;
+  category: string;
+  address: string;
+  city: string;
+  website: string;
+  description: string;
+  contactSource: 'visible-public-business';
+  confirmed: true;
+};
+
+export type BusinessContact = Lead & {
+  description: string;
+  address: string;
+  website: string;
+  contactSource: 'visible-public-business';
+  contactBasis: 'public-business';
+  verifiedAt: string;
+  provenance: BusinessContactProvenance[];
 };
 
 export type Run = {
@@ -82,6 +126,21 @@ export type Run = {
 };
 
 export type DashboardData = {
+  insights?: {
+    timeZone: string;
+    publicLeads: number;
+    capturedAds: number;
+    withPhone: number;
+    withoutPhone: number;
+    repeatedPhones: number;
+    weekCurrent: number;
+    weekPrevious: number;
+    recentDays: Array<{day: string; count: number}>;
+    cities: Array<{city: string; count: number}>;
+    leadStatuses: Array<{status: string; count: number}>;
+    publicRuns: Array<{status: string; count: number}>;
+    captureRuns: Array<{status: string; count: number}>;
+  };
   stats: {
     totalLeads: number;
     todayLeads: number;
