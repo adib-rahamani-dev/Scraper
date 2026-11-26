@@ -7,9 +7,18 @@ import { resolveAdapter } from './adapters.js';
 const activeJobs = new Map<number, AbortController>();
 const pendingJobs: number[] = [];
 const robotsCache = new Map<string, { at: number; text: string }>();
+const sourceStats = new Map<string, { lastRequestAt: number; backoffCount: number; pagesFetched: number }>();
 const userAgent = process.env.CRAWLER_USER_AGENT ?? 'LeadRadar/0.1 (+local research tool; respects robots.txt)';
-const maxConcurrentJobs = Math.max(1, Math.min(8, Number(process.env.MAX_CONCURRENT_JOBS ?? 2)));
 const manualOnlySources = new Set(['divar', 'sheypoor']);
+
+export function getCrawlerTelemetry() {
+  return {
+    activeJobsCount: activeJobs.size,
+    pendingJobsCount: pendingJobs.length,
+    activeRunIds: [...activeJobs.keys()],
+    sources: Object.fromEntries(sourceStats.entries()),
+  };
+}
 
 class SourceAccessError extends Error {}
 class ManualSourceError extends SourceAccessError {}
@@ -94,24 +103,44 @@ async function robotsAllows(url: URL, signal: AbortSignal): Promise<boolean> {
   return matches[0]?.allow ?? true;
 }
 
-async function fetchHtml(url: URL, signal: AbortSignal): Promise<string> {
-  const response = await safeFetch(url, {
-    signal,
-    headers: { 'user-agent': userAgent, accept: 'text/html,application/xhtml+xml', 'accept-language': 'fa-IR,fa;q=0.9,en;q=0.5' },
-  });
-  if ([401, 403, 429].includes(response.status)) throw new SourceAccessError(`منبع دسترسی را محدود کرده است (HTTP ${response.status})؛ اجرا متوقف شد`);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) throw new Error('صفحه HTML نیست');
-  const declaredLength = Number(response.headers.get('content-length') ?? 0);
-  if (declaredLength > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
-  const html = await response.text();
-  if (html.length > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
-  const pageTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '';
-  if (/(?:captcha|کپچا|ورود به حساب|تأیید هویت|login|sign in)/i.test(pageTitle)) {
-    throw new SourceAccessError('صفحه ورود یا چالش امنیتی نمایش داده شد؛ اجرا متوقف شد');
+async function fetchHtml(url: URL, signal: AbortSignal, sourceId: string, runId: number): Promise<string> {
+  const config = getRateLimitConfig();
+  const maxAttempts = config.adaptiveBackoff ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const stat = sourceStats.get(sourceId) ?? { lastRequestAt: 0, backoffCount: 0, pagesFetched: 0 };
+    stat.lastRequestAt = Date.now();
+    sourceStats.set(sourceId, stat);
+
+    const response = await safeFetch(url, {
+      signal,
+      headers: { 'user-agent': userAgent, accept: 'text/html,application/xhtml+xml', 'accept-language': 'fa-IR,fa;q=0.9,en;q=0.5' },
+    });
+    if ((response.status === 429 || response.status === 503) && config.adaptiveBackoff && attempt < maxAttempts) {
+      const retryAfterSec = Number(response.headers.get('retry-after') ?? 0);
+      const waitMs = Math.min(60_000, Math.max(config.crawlDelayMs * Math.pow(2, attempt), (Number.isFinite(retryAfterSec) ? retryAfterSec * 1000 : 0)));
+      stat.backoffCount++;
+      sourceStats.set(sourceId, stat);
+      updateRun(runId, { message: `کاهش سرعت هوشمند (HTTP ${response.status})؛ انتظار ${Math.ceil(waitMs / 1000)} ثانیه…` });
+      await wait(waitMs, signal);
+      continue;
+    }
+    if ([401, 403, 429].includes(response.status)) throw new SourceAccessError(`منبع دسترسی را محدود کرده است (HTTP ${response.status})؛ اجرا متوقف شد`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) throw new Error('صفحه HTML نیست');
+    const declaredLength = Number(response.headers.get('content-length') ?? 0);
+    if (declaredLength > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
+    const html = await response.text();
+    if (html.length > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
+    const pageTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '';
+    if (/(?:captcha|کپچا|ورود به حساب|تأیید هویت|login|sign in)/i.test(pageTitle)) {
+      throw new SourceAccessError('صفحه ورود یا چالش امنیتی نمایش داده شد؛ اجرا متوقف شد');
+    }
+    stat.pagesFetched++;
+    sourceStats.set(sourceId, stat);
+    return html;
   }
-  return html;
+  throw new SourceAccessError('منبع دسترسی را محدود کرده است؛ اجرا متوقف شد');
 }
 
 export function isRunActive(runId: number): boolean { return activeJobs.has(runId) || pendingJobs.includes(runId); }
@@ -195,7 +224,7 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
         continue;
       }
       try {
-        const html = await fetchHtml(current, signal);
+        const html = await fetchHtml(current, signal, adapter.id, runId);
         const data = extractPage(html, current);
         pagesScanned++;
         const candidates = data.leadCandidates.length ? data.leadCandidates : adapter.id === 'iran-tejarat' ? [] : [{
@@ -231,8 +260,11 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
       }
       const progress = Math.min(96, Math.max(5, Math.round((pagesScanned / project.maxPages) * 100)));
       updateRun(runId, { pagesScanned, leadsFound, duplicatesSkipped, blockedPages, progress, message: `بررسی ${pagesScanned} صفحه • ${leadsFound} سرنخ تازه` });
-      const liveDelay = getRateLimitConfig().crawlDelayMs;
-      if (queue.length && pagesScanned < project.maxPages) await wait(Math.max(liveDelay, project.delayMs) + Math.floor(Math.random() * 2_001), signal);
+      const liveConfig = getRateLimitConfig();
+      const sourceDelay = liveConfig.perSourceLimits?.[adapter.id]?.intervalMs;
+      const baseDelay = sourceDelay ?? Math.max(liveConfig.crawlDelayMs, project.delayMs);
+      const jitter = liveConfig.crawlJitterMs > 0 ? Math.floor(Math.random() * (liveConfig.crawlJitterMs + 1)) : 0;
+      if (queue.length && pagesScanned < project.maxPages) await wait(baseDelay + jitter, signal);
     }
     if (pagesScanned === 0) throw new Error(lastPageError ? `هیچ صفحه‌ای دریافت نشد — ${lastPageError}` : 'هیچ صفحه‌ای برای بررسی در دسترس نبود');
     updateRun(runId, { status: 'completed', progress: 100, pagesScanned, leadsFound, duplicatesSkipped, blockedPages, finishedAt: new Date().toISOString(), message: leadsFound ? 'خزش با موفقیت تکمیل شد' : 'اجرا کامل شد؛ در HTML عمومی این منبع شماره‌ای دیده نشد' });

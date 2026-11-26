@@ -1,7 +1,7 @@
 const LOCAL_API = 'http://127.0.0.1:4300';
 const hosts = { divar: ['divar.ir','www.divar.ir'], sheypoor: ['sheypoor.com','www.sheypoor.com'] };
-const businessHosts = {'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org'],balad:['balad.ir']};
-const labels={divar:'دیوار',sheypoor:'شیپور','google-maps':'گوگل مپ',neshan:'نشان',balad:'بلد'};
+const businessHosts = {'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org'],balad:['balad.ir'],avval:['avval.ir','www.avval.ir']};
+const labels={divar:'دیوار',sheypoor:'شیپور','google-maps':'گوگل مپ',neshan:'نشان',balad:'بلد',avval:'کتاب اول'};
 async function nativeUpdate(command){
   try{if(typeof chrome.runtime.sendNativeMessage!=='function')throw new Error();const response=await chrome.runtime.sendNativeMessage('ir.leadradar.updater',command);if(!response||response.error)throw new Error(response?.error||'به‌روزرسان پاسخ نداد.');return response.result;}
   catch(error){if(!error.message||/native messaging host|not found|not supported|disconnected|forbidden/i.test(error.message))throw new Error('میزبان به‌روزرسان نصب نیست یا آماده نشد؛ بستهٔ اولیهٔ ۳.۳ را یک‌بار نصب و افزونهٔ پوشهٔ نصب را بارگذاری کن.');throw error;}
@@ -37,13 +37,29 @@ function official(raw,source,kind) {
   const u=new URL(raw); if(u.protocol!=='https:' || u.username || u.password || u.port || !hosts[source]?.includes(u.hostname) || (kind && !u.pathname.startsWith(`/${kind}/`))) throw new Error('آدرس رسمی نامعتبر است.');
   if(kind==='v'){u.search='';u.hash='';} return u.href;
 }
+async function syncRateLimitFromServer(rateLimit){
+  if(rateLimit && typeof rateLimit==='object' && !Array.isArray(rateLimit)){
+    await chrome.storage.local.set({rateLimitConfig:rateLimit});
+  }
+}
+async function effectiveLimits(source){
+  const {rateLimitConfig:cfg}=await chrome.storage.local.get('rateLimitConfig');
+  if(!cfg || typeof cfg!=='object')return {intervalMs:30000,hourlyLimit:20,maxAds:20};
+  const perSource=cfg.perSourceLimits?.[source];
+  const intervalMs=Math.max(1000,Math.min(60000,Number(perSource?.intervalMs??cfg.browserIntervalMs)||30000));
+  const hourlyLimit=Math.max(5,Math.min(500,Math.round(Number(perSource?.hourlyLimit??cfg.hourlyBrowserLimit)||20)));
+  const maxAds=Math.max(1,Math.min(100,Math.round(Number(perSource?.maxAds??cfg.maxBrowserAds)||20)));
+  return {intervalMs,hourlyLimit,maxAds};
+}
 async function api(path,body,method='POST',timeout=25000) {
   await localOnly();const {leadRadarToken}=await chrome.storage.local.get('leadRadarToken');
   if(!leadRadarToken)throw new Error('کلید اتصال را در تنظیمات افزونه وارد کن.');
   let response;try{response=await fetch(LOCAL_API+path,{method,credentials:'omit',headers:{'content-type':'application/json',authorization:`Bearer ${leadRadarToken}`},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)});}catch{
     throw new Error('پنل محلی پاسخ نمی‌دهد؛ برنامهٔ Lead Radar را اجرا کن و اتصال را دوباره بررسی کن. [LOCAL_API_OFFLINE]');
   }
-  const data=await response.json().catch(()=>({})); if(!response.ok)throw new Error(data.error||`خطای سرور (${response.status})`);return data;
+  const data=await response.json().catch(()=>({})); if(!response.ok)throw new Error(data.error||`خطای سرور (${response.status})`);
+  if(data?.rateLimit)await syncRateLimitFromServer(data.rateLimit).catch(()=>{});
+  return data;
 }
 const jobGet=async()=> (await chrome.storage.local.get('captureJob')).captureJob;
 const jobSave=job=>chrome.storage.local.set({captureJob:job});
@@ -71,17 +87,41 @@ async function finishSelectedContact(selection,success,message='ثبت تماس 
   await jobSave(job);await runUpdate(job).catch(()=>{});await chrome.alarms.create('capture-step',{when:Date.now()+1000});return {resumed:true};
 }
 async function hourlyBudget(source){
+  const {hourlyLimit}=await effectiveLimits(source);
   const key=`capture-hour-${source}`,now=Date.now();
   const stored=(await chrome.storage.local.get(key))[key];
   const times=(Array.isArray(stored)?stored:[]).filter(value=>Number.isFinite(value)&&value>now-3600000&&value<=now).sort((a,b)=>a-b);
-  return {key,times,remaining:Math.max(0,20-times.length),nextAt:times.length>=20?times[times.length-20]+3600000:now};
+  return {key,times,hourlyLimit,remaining:Math.max(0,hourlyLimit-times.length),nextAt:times.length>=hourlyLimit?times[times.length-hourlyLimit]+3600000:now};
 }
-async function reserveHourlySlot(source){const budget=await hourlyBudget(source);if(!budget.remaining)throw new Error(`سقف ۲۰ درخواست در ساعت برای ${labels[source]} پر شده؛ ${Math.max(1,Math.ceil((budget.nextAt-Date.now())/60000))} دقیقه دیگر تلاش کن. [HOURLY_LIMIT]`);await chrome.storage.local.set({[budget.key]:[...budget.times,Date.now()]});}
+async function reserveHourlySlot(source){
+  const budget=await hourlyBudget(source);
+  if(!budget.remaining)throw new Error(`سقف ${Number(budget.hourlyLimit).toLocaleString('fa-IR')} درخواست در ساعت برای ${labels[source]||source} پر شده؛ ${Math.max(1,Math.ceil((budget.nextAt-Date.now())/60000))} دقیقه دیگر تلاش کن. [HOURLY_LIMIT]`);
+  await chrome.storage.local.set({[budget.key]:[...budget.times,Date.now()]});
+}
+async function collectQuotaTelemetry(){
+  const allSources=['divar','sheypoor','google-maps','neshan','balad','avval'];
+  const result=[];
+  for(const s of allSources){
+    const budget=await hourlyBudget(s);
+    const {intervalMs}=await effectiveLimits(s);
+    const paceKey=hosts[s]?`capture-next-${s}`:`business-auto-next-${s}`;
+    const nextSlotAt=Number((await chrome.storage.local.get(paceKey))[paceKey]||0);
+    result.push({
+      source:s,
+      label:labels[s]||s,
+      usedInLastHour:budget.times.length,
+      hourlyLimit:budget.hourlyLimit,
+      remaining:budget.remaining,
+      intervalMs,
+      nextSlotInMs:Math.max(0,nextSlotAt-Date.now()),
+      nextResetAt:budget.times.length?new Date(budget.nextAt).toISOString():null,
+    });
+  }
+  return result;
+}
 const isManualBlock=message=>/کپچا|captcha|تأیید امنیتی|verify|دسترسی.*محدود|محدودیت دسترسی|تعداد درخواست/i.test(String(message||''));
 async function selectedPage(sender,source,expectedUrl){
   if(!hosts[source]||!sender.tab||sender.frameId>0)throw new Error('ثبت تماس فقط از برگهٔ اصلی همان آگهی ممکن است.');
-  // MessageSender.url can describe the original document after an SPA navigation.
-  // The tab's current, browser-reported URL is authoritative, never a caller-provided URL.
   const tab=await chrome.tabs.get(sender.tab.id);
   const actual=official(tab.url,source,'v');
   if(actual!==official(expectedUrl,source,'v'))throw new Error('آگهی برگه تغییر کرده است؛ صفحه را تازه و همان آگهی را دوباره انتخاب کن.');
@@ -99,7 +139,6 @@ async function notifyManual(source,message,url,tabId,kind='contact'){
   const state=await chrome.storage.local.get(['lastContactAlert','manualNotifications']);
   const previous=state.lastContactAlert;
   const alert={source,message:String(message).slice(0,400),url,tabId,kind,pausedAt:new Date().toISOString()};
-  // Repeated readiness messages must not flood desktop notifications.
   if(previous?.url===url&&previous.kind===kind&&previous.message===alert.message&&Date.now()-Date.parse(previous.pausedAt)<30000)return;
   await chrome.storage.local.set({lastContactAlert:alert});await badge(true);
   if(state.manualNotifications!==true)return;
@@ -121,6 +160,9 @@ function businessOfficial(raw,source,detail=false){
     const identified=/^\d{5,30}$/.test(u.searchParams.get('cid')||'')||/^[A-Za-z0-9_-]{6,200}$/.test(u.searchParams.get('query_place_id')||'');
     if(detail&&!(/^\/maps\/place\/[^/]+/.test(u.pathname)||(u.pathname.startsWith('/maps')&&identified)))throw new Error('صفحهٔ یک کسب‌وکار مشخص را باز کن، نه فهرست جست‌وجو.');
     if(detail){u.hostname='www.google.com';for(const key of [...u.searchParams.keys()])if(!['cid','query_place_id','api','query','data'].includes(key))u.searchParams.delete(key);u.searchParams.sort();}
+  }else if(source==='avval'){
+    if(detail&&(!u.pathname||u.pathname==='/'||/^\/search(?:\/|$)/i.test(u.pathname)))throw new Error('صفحهٔ یک کسب‌وکار مشخص را باز کن، نه فهرست جست‌وجو.');
+    if(detail){u.hostname='avval.ir';u.search='';}
   }else if(detail&&!new RegExp(source==='neshan'?'^/maps/places/[^/]+(?:/[^/]+)?/?$':'^/p/[^/]+/?$').test(u.pathname))throw new Error('صفحهٔ یک کسب‌وکار مشخص را باز کن، نه فهرست جست‌وجو.');
   else if(detail)u.search='';if(detail)u.pathname=u.pathname.replace(/\/$/,'');u.hash='';return u.href;
 }
@@ -132,8 +174,9 @@ async function pause(job,error) {
 }
 async function startRun(source,search,limit) {
   const previous=await jobGet();if(previous && ['running','paused'].includes(previous.status))throw new Error('اجرای قبلی را تمام یا متوقف کن.');
+  const {maxAds}=await effectiveLimits(source);
   const searchUrl=official(search.context.searchUrl,source,'s');
-  const urls=[...new Set(search.items.map(i=>official(i.url,source,'v')))].slice(0,Math.max(1,Math.min(20,Number(limit)||20)));
+  const urls=[...new Set(search.items.map(i=>official(i.url,source,'v')))].slice(0,Math.max(1,Math.min(maxAds,Number(limit)||maxAds)));
   if(!urls.length)throw new Error('نتیجه‌ای بارگذاری نشده است.');
   const run=await api('/api/extension/runs',{source,...search.context,searchUrl,total:urls.length});
   const job={...run,context:{...search.context,searchUrl},urls,index:0,stage:'idle',tabId:null,api:LOCAL_API};
@@ -144,13 +187,14 @@ async function next() {
   const job=await jobGet();if(!job||job.status!=='running'||job.stage!=='idle'||job.contactHold)return;
   if(job.index>=job.urls.length){job.status=job.failed?'partial':'completed';job.message=`پایان: ${job.processed} آگهی کامل، ${job.failed} ناموفق`;await jobSave(job);await badge(false);await runUpdate(job);return;}
   if(job.api!==LOCAL_API||job.destinationRetired){await pause(job,new Error('این صف متعلق به مقصد قبلی است؛ اجرای محلی تازه بساز.'));return;}
+  const {intervalMs}=await effectiveLimits(job.source);
   const paceKey=`capture-next-${job.source}`;
   const nextAt=Number((await chrome.storage.local.get(paceKey))[paceKey]||0);
-  if(nextAt>Date.now()){job.message='انتظار برای فاصلهٔ ثابت ۳۰ ثانیه‌ای';await jobSave(job);await chrome.alarms.create('capture-step',{when:nextAt});return;}
+  if(nextAt>Date.now()){job.message=`انتظار برای فاصلهٔ ${Math.round(intervalMs/1000)} ثانیه‌ای`;await jobSave(job);await chrome.alarms.create('capture-step',{when:nextAt});return;}
   const budget=await hourlyBudget(job.source);
-  if(!budget.remaining){job.message='سقف ۲۰ درخواست در ساعت این سایت پر شده؛ صف حفظ شده و بعداً ادامه می‌یابد.';await jobSave(job);await chrome.alarms.create('capture-step',{when:budget.nextAt+1000});return;}
+  if(!budget.remaining){job.message=`سقف ${Number(budget.hourlyLimit).toLocaleString('fa-IR')} درخواست در ساعت این سایت پر شده؛ صف حفظ شده و بعداً ادامه می‌یابد.`;await jobSave(job);await chrome.alarms.create('capture-step',{when:budget.nextAt+1000});return;}
   await reserveHourlySlot(job.source);
-  await chrome.storage.local.set({[paceKey]:Date.now()+30000});
+  await chrome.storage.local.set({[paceKey]:Date.now()+intervalMs});
   job.stage='loading';job.message=`بازکردن آگهی ${job.index+1} از ${job.total}`;await jobSave(job);
   await chrome.alarms.create('capture-watch',{when:Date.now()+45000});
   try {
@@ -188,7 +232,7 @@ async function dispatchLogin(tabId) {
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   (async()=>{
     const own=sender.id===chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL(''));
-    let panel=false;try{panel=sender.id===chrome.runtime.id&&new URL(sender.url).origin===LOCAL_API;}catch{}
+    let panel=false;try{const u=new URL(sender.url);panel=sender.id===chrome.runtime.id&&(u.origin===LOCAL_API||u.origin==='http://localhost:4300');}catch{}
     let source;try{const u=new URL(sender.url);if(u.protocol==='https:')source=Object.keys({...hosts,...businessHosts}).find(s=>(hosts[s]||businessHosts[s]).includes(u.hostname));}catch{}
     if(sender.id!==chrome.runtime.id||(!own&&!source&&!panel))throw new Error('فرستنده نامعتبر است.');
     await localOnly();
@@ -207,10 +251,28 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       }catch(error){await chrome.storage.local.remove('desktopUpdatePending');await chrome.storage.local.set({desktopUpdateError:error.message});throw error;}
     }
     const {desktopUpdatePending}=await chrome.storage.local.get('desktopUpdatePending');
-    if(desktopUpdatePending&&!['status','connection-status','options','dashboard','test-notification'].includes(action))throw new Error('برنامه و افزونه در حال آپدیت هستند؛ تا آماده‌شدن پنل صف تازه شروع نکن.');
+    if(desktopUpdatePending&&!['status','connection-status','options','dashboard','test-notification','rate-limit-status'].includes(action))throw new Error('برنامه و افزونه در حال آپدیت هستند؛ تا آماده‌شدن پنل صف تازه شروع نکن.');
+    if((own||panel)&&action==='configure-rate-limit'){
+      const cfg=message.rateLimit||message.config||message;
+      await syncRateLimitFromServer(cfg);
+      return {ok:true,sources:await collectQuotaTelemetry()};
+    }
+    if((own||panel)&&action==='rate-limit-status'){
+      return {sources:await collectQuotaTelemetry()};
+    }
+    if((own||panel)&&action==='reset-rate-limit'){
+      const targetSource=message.source;
+      const targets=targetSource?[targetSource]:['divar','sheypoor','google-maps','neshan','balad','avval'];
+      for(const s of targets){
+        await chrome.storage.local.remove(`capture-hour-${s}`);
+        await chrome.storage.local.remove(`capture-next-${s}`);
+        await chrome.storage.local.remove(`business-auto-next-${s}`);
+      }
+      return {ok:true,sources:await collectQuotaTelemetry()};
+    }
     if(action==='connection-status'&&(own||source||panel)){
       const {leadRadarToken}=await chrome.storage.local.get('leadRadarToken');
-      try{await api('/api/extension/ping',undefined,'GET',3000);return {connected:true,serverOnline:true,version:chrome.runtime.getManifest().version};}
+      try{await api('/api/extension/ping',undefined,'GET',3000);const limits=source?await effectiveLimits(source):null;return {connected:true,serverOnline:true,version:chrome.runtime.getManifest().version,limits};}
       catch(error){return {connected:false,configured:Boolean(leadRadarToken),serverOnline:false,version:chrome.runtime.getManifest().version,message:error.message};}
     }
     if(action==='site-challenge'&&source&&sender.tab){
@@ -232,12 +294,13 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       const input=message.payload;const url=await selectedBusinessPage(sender,source,input?.url);
       if(input?.source!==source||input.confirmed!==true||input.contactSource!=='visible-public-business'||businessOfficial(input.url,source,true)!==url)throw new Error('اطلاعات با کسب‌وکار انتخاب‌شده تطابق ندارد.');
       if(message.automatic===true){
+        const {intervalMs}=await effectiveLimits(source);
         const key=`business-auto-next-${source}`;
         const next=Number((await chrome.storage.local.get(key))[key]||0);
-        if(next>Date.now())throw new Error('فاصلهٔ ۳۰ ثانیه‌ای ثبت خودکار این نقشه تمام نشده؛ بعداً دوباره فعال کن. [AUTO_COOLDOWN]');
+        if(next>Date.now())throw new Error(`فاصلهٔ ${Math.ceil((next-Date.now())/1000)} ثانیه‌ای ثبت خودکار این نقشه تمام نشده؛ بعداً دوباره فعال کن. [AUTO_COOLDOWN]`);
         await api('/api/extension/ping',undefined,'GET');
         await reserveHourlySlot(source);
-        await chrome.storage.local.set({[key]:Date.now()+30000});
+        await chrome.storage.local.set({[key]:Date.now()+intervalMs});
       }
       const result=await api('/api/extension/business-contact',{...input,url});if(result.saved===true)await clearContactAlert(source);return result;
     });
@@ -245,8 +308,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       if(!hosts[source]||message.payload?.source!==source)throw new Error('ناسازگاری پیام ثبت تماس؛ افزونه را Reload و برگهٔ آگهی را تازه کن. [CONTACT_SOURCE]');
       if(message.payload.confirmed!==true||!['direct-consent','public-business'].includes(message.payload.basis))throw new Error('تأیید و مبنای مجاز ثبت تماس لازم است.');
       const url=await selectedPage(sender,source,message.payload.url);
+      const {intervalMs}=await effectiveLimits(source);
       const key=`capture-next-${source}`;const next=Number((await chrome.storage.local.get(key))[key]||0);
-      const budget=await hourlyBudget(source);if(!budget.remaining)throw new Error('سقف ۲۰ درخواست در ساعت این سایت پر شده؛ بعداً دوباره تلاش کن. [HOURLY_LIMIT]');
+      const budget=await hourlyBudget(source);if(!budget.remaining)throw new Error(`سقف ${Number(budget.hourlyLimit).toLocaleString('fa-IR')} درخواست در ساعت این سایت پر شده؛ بعداً دوباره تلاش کن. [HOURLY_LIMIT]`);
       await holdForSelectedContact(source,url,sender.tab.id,message.payload.requestId);
       if(next>Date.now()){
         if(message.payload.requestId)return {allowed:false,retryAt:next};
@@ -255,10 +319,10 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       // Check that storage is reachable before revealing a selected contact.
       await api('/api/extension/ping',undefined,'GET');
       await reserveHourlySlot(source);
-      await chrome.storage.local.set({[key]:Date.now()+30000});return {allowed:true};
+      await chrome.storage.local.set({[key]:Date.now()+intervalMs});return {allowed:true,intervalMs};
     });
     if(action==='contact-finish'&&hosts[source]&&sender.tab)return serial(async()=>finishSelectedContact({source,tabId:sender.tab.id,url:official(message.url,source,'v'),requestId:message.requestId},message.success===true,String(message.message||'ثبت تماس انجام نشد؛ صف برای بررسی محفوظ ماند.').slice(0,300)));
-    if(panel&&!['status','configure','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options'].includes(action))throw new Error('دستور پنل نامعتبر است.');
+    if(panel&&!['status','configure','configure-rate-limit','rate-limit-status','reset-rate-limit','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options'].includes(action))throw new Error('دستور پنل نامعتبر است.');
     if(action==='locations'&&own)return api('/api/extension/locations',undefined,'GET');
     if(action==='login-status'&&(own||panel)){
       const results=[];
@@ -315,8 +379,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       if(result?.saved!==true)throw new Error('ذخیرهٔ تماس عمومی تأیید نشد.');await clearContactAlert(s);return result;
     }
     if(action==='status'&&(own||panel)){
-      const state=await chrome.storage.local.get(['captureJob','leadRadarToken','lastContactAlert','configurationNotice','manualNotifications','notificationError','searchError','pendingSearch']);const job=state.captureJob;
-      return {connected:Boolean(state.leadRadarToken),endpoint:LOCAL_API,version:chrome.runtime.getManifest().version,capabilities:['login-status','reveal-contact','business-capture','local-only','focus-contact','clear-contact-alert','location-filters'],searchError:state.searchError||'',preparingSearch:Boolean(state.pendingSearch),configurationNotice:state.configurationNotice||'',manualNotifications:state.manualNotifications===true,notificationError:state.notificationError||'',lastContactAlert:state.lastContactAlert?{source:state.lastContactAlert.source,message:state.lastContactAlert.message,url:state.lastContactAlert.url,kind:state.lastContactAlert.kind||'contact',pausedAt:state.lastContactAlert.pausedAt}:null,job:job?{id:job.id,source:job.source,status:job.status,processed:job.processed,total:job.total,index:job.index,message:job.message,pausedAt:job.pausedAt||'',resumable:job.status==='paused'&&!job.destinationRetired}:null};
+      const state=await chrome.storage.local.get(['captureJob','leadRadarToken','lastContactAlert','configurationNotice','manualNotifications','notificationError','searchError','pendingSearch','rateLimitConfig']);const job=state.captureJob;
+      return {connected:Boolean(state.leadRadarToken),endpoint:LOCAL_API,version:chrome.runtime.getManifest().version,capabilities:['login-status','reveal-contact','business-capture','local-only','focus-contact','clear-contact-alert','location-filters','rate-limit-sync'],rateLimitConfig:state.rateLimitConfig||null,searchError:state.searchError||'',preparingSearch:Boolean(state.pendingSearch),configurationNotice:state.configurationNotice||'',manualNotifications:state.manualNotifications===true,notificationError:state.notificationError||'',lastContactAlert:state.lastContactAlert?{source:state.lastContactAlert.source,message:state.lastContactAlert.message,url:state.lastContactAlert.url,kind:state.lastContactAlert.kind||'contact',pausedAt:state.lastContactAlert.pausedAt}:null,job:job?{id:job.id,source:job.source,status:job.status,processed:job.processed,total:job.total,index:job.index,message:job.message,pausedAt:job.pausedAt||'',resumable:job.status==='paused'&&!job.destinationRetired}:null};
     }
     if(action==='configure'&&panel){if(typeof message.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(message.token))throw new Error('کلید اتصال نامعتبر است.');const job=await jobGet();if(job&&['running','paused'].includes(job.status)&&!job.destinationRetired)throw new Error('ابتدا اجرای فعال را متوقف کن.');await chrome.storage.local.set({leadRadarToken:message.token,leadRadarEndpoint:LOCAL_API,configurationNotice:''});return {connected:true};}
     if(action==='save-local-token'&&own){if(typeof message.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(message.token))throw new Error('کلید اتصال نامعتبر است.');const job=await jobGet();if(job&&['running','paused'].includes(job.status)&&!job.destinationRetired)throw new Error('ابتدا اجرای فعال را متوقف کن.');await chrome.storage.local.set({leadRadarToken:message.token,leadRadarEndpoint:LOCAL_API,configurationNotice:''});return {connected:true};}
@@ -328,7 +392,6 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     }
     if(action==='dashboard'&&(own||source)){const tabs=await chrome.tabs.query({url:LOCAL_API+'/*'});if(tabs[0])await chrome.tabs.update(tabs[0].id,{active:true});else await chrome.tabs.create({url:LOCAL_API});return {};}
     if(action==='ready'&&sender.tab&&source){
-      // Login never retries SMS automatically. The phone stays in session storage only until dispatch.
       await dispatchLogin(sender.tab.id);
       await serial(async()=>{const pending=(await chrome.storage.local.get('pendingSearch')).pendingSearch;
         if(pending?.tabId===sender.tab.id){await chrome.storage.local.remove('pendingSearch');try{const found=await chrome.tabs.sendMessage(sender.tab.id,{command:'search',filters:pending.filters});if(found.error)throw new Error(found.error);await startRun(pending.source,found.search,pending.limit);}catch(error){await chrome.storage.local.set({searchError:error.message});if(/کپچا|captcha|محدودیت/i.test(error.message))await notifyManual(pending.source,error.message,(await chrome.tabs.get(sender.tab.id)).url,sender.tab.id);}}
@@ -353,8 +416,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       const topic=String(message.topic||'').trim().slice(0,80);if(topic.length<2)throw new Error('موضوع را وارد کن.');
       if(businessHosts[s]){
         const query=[topic,String(message.city||'').replace(/^iran$/,'').slice(0,60)].filter(Boolean).join(' ');
-        const raw=message.url||(s==='google-maps'?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`:s==='neshan'?'https://neshan.org/maps':'https://balad.ir/');
-        const url=businessOfficial(raw,s);await ownedTab(s,url);return {opened:true,mode:'selected-public-business',requiresSiteSearch:!message.url&&s!=='google-maps',query,message:s==='google-maps'?'پس از انتخاب یک کسب‌وکار، دکمهٔ ثبت تماس عمومی را بزن.':`در جست‌وجوی نقشه، «${query}» را وارد و یک کسب‌وکار را باز کن.`};
+        const raw=message.url||(s==='google-maps'?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`:s==='neshan'?'https://neshan.org/maps':s==='avval'?`https://avval.ir/search/${encodeURIComponent(query.replace(/\s+/g,'-'))}`:'https://balad.ir/');
+        const url=businessOfficial(raw,s);await ownedTab(s,url);return {opened:true,mode:'selected-public-business',requiresSiteSearch:!message.url&&s!=='google-maps'&&s!=='avval',query,message:s==='google-maps'||s==='avval'?'پس از انتخاب یک کسب‌وکار، دکمهٔ ثبت تماس عمومی یا اسکن لیست را بزن.':`در جست‌وجوی نقشه، «${query}» را وارد و یک کسب‌وکار را باز کن.`};
       }
       const pending=(await chrome.storage.local.get('pendingSearch')).pendingSearch;
       if(pending&&(!pending.expires||pending.expires>Date.now()))throw new Error('انتخاب محدودهٔ جست‌وجوی قبلی هنوز در جریان است؛ تا پایان یا پیام خطا صبر کن.');
@@ -364,7 +427,6 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       const raw=plan.url;
       const url=official(raw,s,'s');await api('/api/extension/ping',undefined,'GET');
       const previous=await jobGet();if(previous&&['running','paused'].includes(previous.status))throw new Error('ابتدا اجرای قبلی را متوقف یا تمام کن.');
-      // Reuse only a tab this extension created; never navigate a user's arbitrary ad tab.
       const key=`ownedTab-${s}`;const stored=await chrome.storage.local.get(key);let tab;
       if(Number.isInteger(stored[key]))try{const existing=await chrome.tabs.get(stored[key]);if(hosts[s].includes(new URL(existing.url).hostname))tab=existing;}catch{}
       if(!tab){tab=await chrome.tabs.create({url:'about:blank',active:true});await chrome.storage.local.set({[key]:tab.id});}

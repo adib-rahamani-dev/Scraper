@@ -13,7 +13,7 @@ void locations();
 $('check-login').onclick=async()=>{const button=$('check-login');button.disabled=true;try{const result=await send('login-status');$('session-status').textContent=result.sites.map(site=>`${site.source==='divar'?'دیوار':'شیپور'}: ${site.message}`).join('\n');}catch(error){$('session-status').textContent=error.message;}finally{button.disabled=false;}};
 for(const name of ['login','search'])$(name).onsubmit=async event=>{
   event.preventDefault();const form=event.currentTarget;const data=Object.fromEntries(new FormData(form));const button=form.querySelector('button');button.disabled=true;
-  if(name==='search'&&['google-maps','neshan','balad'].includes(data.source)&&data.city!=='iran')data.city=form.elements.city.selectedOptions[0].textContent.replace(' · ','، ');
+  if(name==='search'&&['google-maps','neshan','balad','avval'].includes(data.source)&&data.city!=='iran')data.city=form.elements.city.selectedOptions[0].textContent.replace(' · ','، ');
   try{const result=await send(name,data);if(name==='login')form.elements.phone.value='';notice(name==='login'?'فرم سایت باز می‌شود؛ کد را در سایت وارد کن.':result?.message||'جست‌وجو شروع شد؛ پیشرفت در افزونه و پنل نمایش داده می‌شود.');}catch(error){notice(error.message);}finally{button.disabled=false;}
 };
 for(const name of ['options','dashboard','stop','resume','focus-contact'])$(name).onclick=async()=>{try{await send(name);}catch(error){notice(error.message);}};

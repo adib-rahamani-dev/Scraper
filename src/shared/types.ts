@@ -69,9 +69,16 @@ export type Lead = {
   status: 'new' | 'qualified' | 'contacted' | 'excluded';
   isBusiness: boolean;
   discoveredAt: string;
+  note?: string;
   description?: string;
   address?: string;
   website?: string;
+  rating?: string;
+  reviewCount?: number;
+  openingHours?: string;
+  coordinates?: string;
+  email?: string;
+  socialLinks?: string;
   contactSource?: string;
   contactBasis?: string;
   verifiedAt?: string;
@@ -79,7 +86,7 @@ export type Lead = {
 };
 
 export type BusinessContactProvenance = {
-  source: MapSourceId;
+  source: MapSourceId | 'avval';
   url: string;
   title: string;
   observedAt: string;
@@ -87,7 +94,7 @@ export type BusinessContactProvenance = {
 };
 
 export type BusinessContactInput = {
-  source: MapSourceId;
+  source: MapSourceId | 'avval';
   title: string;
   url: string;
   phone: string;
@@ -96,6 +103,12 @@ export type BusinessContactInput = {
   city: string;
   website: string;
   description: string;
+  rating?: string;
+  reviewCount?: number;
+  openingHours?: string;
+  coordinates?: string;
+  email?: string;
+  socialLinks?: string;
   contactSource: 'visible-public-business';
   confirmed: true;
 };
@@ -155,11 +168,33 @@ export type DashboardData = {
   dailyCounts: Array<{ day: string; count: number }>;
 };
 
+export interface SourceRateLimitOverride {
+  intervalMs?: number;
+  hourlyLimit?: number;
+  maxAds?: number;
+}
+
 export interface RateLimitConfig {
   crawlDelayMs: number;
+  crawlJitterMs: number;
   maxConcurrency: number;
   maxPagesPerJob: number;
   browserIntervalMs: number;
+  hourlyBrowserLimit: number;
+  maxBrowserAds: number;
+  adaptiveBackoff: boolean;
   maxLoginAttempts: number;
   lockoutMinutes: number;
+  perSourceLimits?: Record<string, SourceRateLimitOverride>;
+}
+
+export interface SourceQuotaStatus {
+  source: string;
+  label: string;
+  usedInLastHour: number;
+  hourlyLimit: number;
+  remaining: number;
+  intervalMs: number;
+  nextSlotInMs: number;
+  nextResetAt: string | null;
 }

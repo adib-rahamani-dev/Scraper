@@ -5,8 +5,13 @@ import { captureCurrentDetail, readCurrentSearch } from './capture.js';
 import { db } from './store.js';
 import { createCaptureRun, getCaptureRun, linkCaptureRun, updateCaptureRun } from '../shared/capture-data.js';
 import { detailUrl, type BrowserSource } from './policy.js';
-import {MAX_BROWSER_ADS,waitForBrowserSlot} from '../shared/browser-rate-limit.js';
+import { MAX_BROWSER_ADS, waitForBrowserSlot } from '../shared/browser-rate-limit.js';
 import { clearJobCheckpoint, initializeJobCheckpoints, readJobCheckpoints, saveJobCheckpoint, type JobCheckpoint } from './job-checkpoint.js';
+
+let jobMaxBrowserAds = MAX_BROWSER_ADS;
+export function setCompanionMaxBrowserAds(value: number) {
+  jobMaxBrowserAds = Math.max(1, Math.min(100, Math.round(Number(value) || MAX_BROWSER_ADS)));
+}
 
 type Job=JobCheckpoint & {running:boolean;cancelled:boolean;page?:Page};
 const jobs=new Map<string,Job>();
@@ -43,7 +48,8 @@ export async function startDetailJob(source:BrowserSource,tabIndex:number,limit=
   assertSourceAvailable(source);starting.add(source);
   try {
   const search=await readCurrentSearch(source,selectedPage(source,tabIndex));
-  const items=search.items.slice(0,Math.max(1,Math.min(MAX_BROWSER_ADS,Number(limit)||MAX_BROWSER_ADS)));
+  const maxAds = jobMaxBrowserAds;
+  const items=search.items.slice(0,Math.max(1,Math.min(maxAds,Number(limit)||maxAds)));
   const run=createCaptureRun(db,'saved_ads',source,{...search.context,total:items.length});
   const job:Job={id:run.id,source,items,context:search.context,index:0,processed:0,failed:0,running:true,cancelled:false};
   saveJobCheckpoint(db,job);jobs.set(run.id,job);dispatch(job);

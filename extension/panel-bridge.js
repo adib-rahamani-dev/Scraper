@@ -1,5 +1,5 @@
 (() => {
-  const allowed=['status','configure','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options','update-check','update-apply','update-status'];
+  const allowed=['status','configure','configure-rate-limit','rate-limit-status','reset-rate-limit','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options','update-check','update-apply','update-status'];
   window.addEventListener('message',async event=>{
     if(event.source!==window||event.origin!==location.origin||event.data?.type!=='lead-radar-command'||!allowed.includes(event.data.action))return;
     const {id,action,payload}=event.data;

@@ -10,27 +10,33 @@
   function url(raw) {
     try { const u = new URL(raw, location.href); if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^\/v\/[^/]+/.test(u.pathname) || u.hostname.replace(/^www\./,'') !== location.hostname.replace(/^www\./,'')) return null; u.search=''; u.hash=''; return u.href; } catch { return null; }
   }
+  const cities = {iran:'کل ایران',tehran:'تهران',qazvin:'قزوین',karaj:'کرج',mashhad:'مشهد',isfahan:'اصفهان',shiraz:'شیراز',tabriz:'تبریز',qom:'قم',rasht:'رشت',ahvaz:'اهواز',urmia:'ارومیه',hamedan:'همدان',kerman:'کرمان',yazd:'یزد',arak:'اراک',sari:'ساری',babol:'بابل',amol:'آمل',ardabil:'اردبیل',gorgan:'گرگان','bandar-abbas':'بندرعباس',zahedan:'زاهدان',sanandaj:'سنندج',khorramabad:'خرم‌آباد',bushehr:'بوشهر',shahrekord:'شهرکرد',ilam:'ایلام',birjand:'بیرجند',bojnurd:'بجنورد',semnan:'سمنان',zanjan:'زنجان',yasuj:'یاسوج',kashan:'کاشان'};
+  const provinceNames = new Set(['تهران','اصفهان','فارس','خراسان رضوی','البرز','آذربایجان شرقی','آذربایجان غربی','خوزستان','گیلان','مازندران','گلستان','قم','قزوین','همدان','کرمان','یزد','مرکزی','اردبیل','کرمانشاه','کردستان','لرستان','بوشهر','هرمزگان','زنجان','سمنان','سیستان و بلوچستان','خراسان جنوبی','خراسان شمالی','چهارمحال و بختیاری','کهگیلویه و بویراحمد','ایلام']);
   function context() {
     const u = new URL(location.href); const slug = u.pathname.match(/^\/s\/([^/]+)/)?.[1];
-    const cities = {iran:'کل ایران',tehran:'تهران',qazvin:'قزوین',karaj:'کرج',mashhad:'مشهد',isfahan:'اصفهان',shiraz:'شیراز',tabriz:'تبریز',qom:'قم',rasht:'رشت',ahvaz:'اهواز'};
     const chosen=globalThis.LeadRadarLocationContext;
     return { topic: clean(u.searchParams.get('q'),80), city: chosen?.url===u.href?clean(chosen.city,100):cities[slug] || clean(slug,80), region:chosen?.url===u.href?clean(chosen.region,80):'', searchUrl:u.href };
   }
-  function search(limit = 40) {
+  function search(limit = 100) {
     if (!source() || !location.pathname.startsWith('/s/')) throw new Error('صفحهٔ نتایج جست‌وجو را باز کن.');
-    const items=[]; const seen=new Set();
+    const items=[]; const seen=new Set(); const max=Math.max(1,Math.min(100,Number(limit)||100));
+    const ctx=context();
     for (const anchor of document.querySelectorAll('a[href*="/v/"]')) {
-      if (!visible(anchor) || anchor.closest('[aria-label*="ویترین"]')) continue;
+      if (!visible(anchor) || anchor.closest('[aria-label*="ویترین"],[data-testid*="featured"]')) continue;
       const link=url(anchor.href); if (!link || seen.has(link)) continue;
-      const heading=anchor.querySelector('h2,h3,.kt-post-card__title'); const title=redact(text(heading,240));
+      const card=anchor.closest('article,li,[data-testid*="ad"],[class*="card"],[class*="Card"]') || anchor;
+      const heading=anchor.querySelector('h2,h3,.kt-post-card__title,[data-testid*="title"],[class*="title"]') || card.querySelector('h2,h3,[data-testid*="title"],[class*="title"]');
+      let title=redact(text(heading,240)) || redact(clean(anchor.getAttribute('title') || anchor.getAttribute('aria-label') || anchor.querySelector('img[alt]')?.getAttribute('alt'), 240));
+      const lines=(card.innerText || anchor.innerText || '').split('\n').map(v=>clean(v,400)).filter(Boolean);
+      if (!title) title = redact(lines.find(l => l.length >= 4 && !/تومان|ریال|لحظاتی|دقایقی|ساعت|روز پیش/.test(l)) || '');
       if (!title) continue;
-      const lines=(anchor.innerText || '').split('\n').map(v=>clean(v,400)).filter(Boolean);
       const price=lines.find(v=>/تومان|ریال|توافقی|رایگان|^رهن:|^اجاره:/.test(v) || /^[۰-۹0-9]{1,3}(?:[,٬][۰-۹0-9]{3})+$/.test(v)) || '';
-      items.push({source:source(),url:link,title,...context(),price:clean(redact(price),200),description:'',category:'',attributes:[],images:[],published_at:''}); seen.add(link);
-      if(items.length >= Math.max(1,Math.min(40,Number(limit)||40))) break;
+      const timeLoc=lines.find(v=>/پیش\s+در\s+|پیش[،,]|لحظاتی پیش/.test(v)) || '';
+      items.push({source:source(),url:link,title,...ctx,price:clean(redact(price),200),published_at:clean(timeLoc,120),description:'',category:'',attributes:[],images:[],}); seen.add(link);
+      if(items.length >= max) break;
     }
     if(!items.length) throw new Error('کارت آگهی بارگذاری نشده است. پس از نمایش نتایج دوباره تلاش کن.');
-    return {source:source(),context:context(),items};
+    return {source:source(),context:ctx,items};
   }
   function blocked() {
     const body=document.body?.innerText || '';
@@ -41,13 +47,14 @@
     const parts=[];const add=node=>{if(!visible(node)||node.closest('#lead-radar-extension,#lead-radar-floating-panel,.kt-description-row,[data-testid="post-description"],[itemprop="description"]'))return;const value=clean(node.innerText||node.textContent,3000);if(value)parts.push(value);};
     for(const node of document.querySelectorAll('[role="dialog"],.post-actions,[class*="contact-info"],[class*="contact-modal"],[class*="post-contact"],[data-testid*="contact"]'))add(node);
     for(const link of document.querySelectorAll('a[href^="tel:"]'))if(visible(link)&&!link.closest('.kt-description-row,[data-testid="post-description"],[itemprop="description"]')){try{parts.push(decodeURIComponent(link.getAttribute('href')||''));}catch{parts.push(link.getAttribute('href')||'');}}
-    // The official Sheypoor masked-phone widget becomes a plain numeric span
-    // inside the description. Read only that widget, not the description itself.
-    if(source()==='sheypoor')for(const node of document.querySelectorAll('span.text-main.cursor-pointer.text-heading-4-bolder')){
-      const value=digits(text(node,80));
-      if(visible(node)&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&/^0[1-9]\d{9}$/.test(value.replace(/[\s\-().]/g,'')))parts.push(value);
+    if(source()==='sheypoor'){
+      for(const node of document.querySelectorAll('span.text-main.cursor-pointer.text-heading-4-bolder, button, [role="button"], span[class*="cursor-pointer"]')){
+        if(!visible(node)||node.closest('#lead-radar-extension,#lead-radar-floating-panel,.kt-description-row,[data-testid="post-description"]'))continue;
+        if(node.closest('[itemprop="description"]')&&!node.matches('span.text-main.cursor-pointer.text-heading-4-bolder'))continue;
+        const raw=digits(text(node,80)).replace(/^تماس\s*با\s*/,'').replace(/[\s\-().]/g,'');
+        if(/^0[1-9]\d{9}$/.test(raw))parts.push(raw);
+      }
     }
-    // Divar can render the revealed number as a normal row beside the label "شماره موبایل".
     for(const label of document.querySelectorAll('span,dt,label,div,p,strong')) {
       if(!visible(label)||!/^(شماره موبایل|شماره همراه|شماره تماس(?:\s*ت[اأ]یید[\s‌]*شده)?|تلفن تماس|تلفن|mobile number|phone number)$/i.test(labelText(label.textContent)))continue;
       let row=label.parentElement;
@@ -78,36 +85,30 @@
     let numbers=contactPhones();
     if(numbers.length>1)throw new Error('چند شماره نمایان است؛ برای جلوگیری از ثبت اشتباه چیزی ذخیره نشد.');
     if(numbers.length===1)return numbers[0];
-      const deadline=Date.now()+Math.min(8000,Math.max(200,Number(timeout)||8000));
-      const findControls=()=>{
+    const deadline=Date.now()+Math.min(8000,Math.max(200,Number(timeout)||8000));
+    const findControls=()=>{
       let candidates=[...document.querySelectorAll('button,[role="button"],a')].filter(node=>visible(node)&&!node.disabled&&node.getAttribute('aria-disabled')!=='true'&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&(!node.matches('a')||!node.getAttribute('href')||node.getAttribute('href').startsWith('#'))&&/^(اطلاعات\s*تماس|نمایش\s*(?:اطلاعات\s*تماس|شماره(?:\s*تماس)?)|تماس\s*با\s*(?:فروشنده|آگهی[\s‌]*دهنده)|شماره\s*تماس|تماس)$/.test(labelText(node.innerText||node.getAttribute('aria-label'))));
-    // Sheypoor's real contact control is a clickable span, not a button.
-    // Require the masked-phone shape; never click an arbitrary description expander.
-    if(!candidates.length&&source()==='sheypoor')candidates=[...document.querySelectorAll('span')].filter(node=>visible(node)&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&/^09\d{2}[Xx*]{3}\d{4}\s*\(نمایش\s*کامل\)$/.test(digits(labelText(node.innerText))));
-    // Many Sheypoor ads have no phone widget in the description: their actual
-    // seller-contact button reads "تماس با ۰۹...XXX...", not "تماس با فروشنده".
-    if(!candidates.length&&source()==='sheypoor')candidates=[...document.querySelectorAll('button,[role="button"]')].filter(node=>{
-      if(!visible(node)||node.disabled||node.getAttribute('aria-disabled')==='true'||node.closest('#lead-radar-extension,#lead-radar-floating-panel'))return false;
-      const label=digits(labelText(node.innerText||node.getAttribute('aria-label')));
-      const masked=label.replace(/^تماس\s*با\s*/, '').replace(/\s/g,'');
-      return /^تماس\s*با\s*/.test(label)&&/^0[1-9][0-9Xx*]{9}$/.test(masked)&&/[Xx*]/.test(masked);
-    });
+      if(!candidates.length&&source()==='sheypoor')candidates=[...document.querySelectorAll('span')].filter(node=>visible(node)&&!node.closest('#lead-radar-extension,#lead-radar-floating-panel')&&/^09\d{2}[Xx*×]{3}\d{4}\s*\(نمایش\s*کامل\)$/.test(digits(labelText(node.innerText))));
+      if(!candidates.length&&source()==='sheypoor')candidates=[...document.querySelectorAll('button,[role="button"]')].filter(node=>{
+        if(!visible(node)||node.disabled||node.getAttribute('aria-disabled')==='true'||node.closest('#lead-radar-extension,#lead-radar-floating-panel'))return false;
+        const label=digits(labelText(node.innerText||node.getAttribute('aria-label')));
+        const masked=label.replace(/^تماس\s*با\s*/,'').replace(/\s/g,'');
+        return /^تماس\s*با\s*/.test(label)&&/^0[1-9][0-9Xx*×]{9}$/.test(masked)&&/[Xx*×]/.test(masked);
+      });
       return candidates;
-      };
-      let candidates=findControls();
-      // SPA details can arrive before the official contact control is hydrated.
-      // Wait within this selected request; never click a second control or retry a click.
-      while(!candidates.length&&Date.now()<deadline){
-        assertReady();
-        numbers=contactPhones();
-        if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
-        if(numbers.length===1)return numbers[0];
-        await new Promise(resolve=>setTimeout(resolve,150));
-        candidates=findControls();
-      }
+    };
+    let candidates=findControls();
+    while(!candidates.length&&Date.now()<deadline){
       assertReady();
-      if(candidates.length!==1)throw new Error(candidates.length?'چند دکمهٔ تماس نمایان است؛ بخش تماس را خودت در سایت باز کن.':'دکمهٔ اطلاعات تماس شناخته نشد؛ صفحهٔ سایت را بررسی کن و دوباره ثبت تماس را بزن.');
-    candidates[0].click(); // One explicitly selected ad, one click, no retry or bulk queue.
+      numbers=contactPhones();
+      if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
+      if(numbers.length===1)return numbers[0];
+      await new Promise(resolve=>setTimeout(resolve,150));
+      candidates=findControls();
+    }
+    assertReady();
+    if(candidates.length!==1)throw new Error(candidates.length?'چند دکمهٔ تماس نمایان است؛ بخش تماس را خودت در سایت باز کن.':'دکمهٔ اطلاعات تماس شناخته نشد؛ صفحهٔ سایت را بررسی کن و دوباره ثبت تماس را بزن.');
+    candidates[0].click();
     while(Date.now()<deadline){
       assertReady();numbers=contactPhones();
       if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
@@ -116,28 +117,61 @@
     }
     throw new Error('شماره نمایان نشد؛ پیام سایت را بررسی کن. هیچ شماره‌ای ثبت نشد.');
   }
+  function readJsonLd(){
+    const info={title:'',description:'',price:'',images:[],category:''};
+    for(const el of document.querySelectorAll('script[type="application/ld+json"]')){
+      try{
+        const raw=JSON.parse(el.textContent||'');
+        const list=Array.isArray(raw)?raw:[raw];
+        for(const item of list){
+          if(!item||typeof item!=='object')continue;
+          if(!info.title&&typeof item.name==='string')info.title=clean(redact(item.name),240);
+          if(!info.description&&typeof item.description==='string')info.description=redact(item.description).trim().slice(0,10000);
+          if(!info.category&&typeof item.category==='string')info.category=clean(item.category,120);
+          if(!info.price&&item.offers&&typeof item.offers==='object'&&item.offers.price)info.price=clean(String(item.offers.price)+' '+(item.offers.priceCurrency==='IRR'?'ریال':'تومان'),100);
+          if(Array.isArray(item.image))for(const src of item.image)if(typeof src==='string'&&/^https:\/\//.test(src))info.images.push(src);
+          else if(typeof item.image==='string'&&/^https:\/\//.test(item.image))info.images.push(item.image);
+        }
+      }catch{}
+    }
+    return info;
+  }
   function detail(extra = {}) {
     if(blocked()) throw new Error('کپچا یا محدودیت دسترسی سایت؛ اجرا متوقف شد. در همان برگه دستی بررسی کن.');
     const link=url(location.href); if(!link) throw new Error('این صفحه یک آگهی معتبر نیست.');
-    const s=source(); const title=redact(first(document,'h1',240)); if(!title) throw new Error('عنوان آگهی هنوز بارگذاری نشده است.');
+    const s=source();
+    const ld=readJsonLd();
+    const title=redact(first(document,'h1',240)) || ld.title; if(!title) throw new Error('عنوان آگهی هنوز بارگذاری نشده است.');
     const attributes=[]; const keys=new Set();
     const add=(label,value)=>{label=clean(label,100);value=clean(redact(value),500);if(label && value && label!==value && !keys.has(label)){attributes.push({label,value});keys.add(label);}};
-    for(const row of document.querySelectorAll('.kt-unexpandable-row,.kt-group-row-item,dl')) {
+    for(const row of document.querySelectorAll('.kt-unexpandable-row,.kt-group-row-item,.kt-score-row,dl')) {
       if(!visible(row)) continue;
-      const label=first(row,'.kt-unexpandable-row__title,.kt-group-row-item__title,dt',100);
-      const value=first(row,'.kt-unexpandable-row__value,.kt-unexpandable-row__action,.kt-group-row-item__value,.kt-group-row-item__subtitle,dd',500);
+      if(row.tagName==='DL'){
+        for(const dt of row.querySelectorAll('dt')){
+          const dd=dt.nextElementSibling;
+          if(dd&&dd.tagName==='DD')add(text(dt,100),text(dd,500));
+        }
+        continue;
+      }
+      const label=first(row,'.kt-unexpandable-row__title,.kt-group-row-item__title,.kt-score-row__title,dt',100);
+      const value=first(row,'.kt-unexpandable-row__value,.kt-unexpandable-row__action,.kt-group-row-item__value,.kt-group-row-item__subtitle,.kt-score-row__score,dd',500);
       add(label,value);
     }
-    if(s==='sheypoor') for(const h of document.querySelectorAll('main h3')) {
-      const row=h.parentElement; if(!visible(h) || /مشابه|امنیت|گزارش/.test(text(h))) continue;
-      if(row?.children.length <= 4) add(text(h),[...row.children].filter(e=>e!==h).map(e=>text(e,500)).filter(Boolean).join(' '));
+    if(s==='sheypoor') {
+      for(const h of document.querySelectorAll('main h3')) {
+        const row=h.parentElement; if(!visible(h) || /مشابه|امنیت|گزارش/.test(text(h))) continue;
+        if(row?.children.length <= 4) add(text(h),[...row.children].filter(e=>e!==h).map(e=>text(e,500)).filter(Boolean).join(' '));
+      }
+      for(const row of document.querySelectorAll('[data-testid*="attribute"],[class*="attribute-item"],[class*="detail-row"]')) {
+        if(!visible(row)||row.children.length<2) continue;
+        add(text(row.children[0],100),text(row.children[1],500));
+      }
     }
     let description='';
     const headings=[...document.querySelectorAll('h2,h3,span')].filter(e=>visible(e) && /^توضیحات[:：]?$/.test(clean(e.innerText)));
     for(const heading of headings) {
       if(s==='divar') {
         const row=heading.closest('.kt-title-row');
-        // Divar sometimes wraps the heading in an extra div. Search only its nearby section.
         let scope=row;
         for(let level=0;scope && level<3;level++,scope=scope.parentElement) {
           let next=scope.nextElementSibling;
@@ -153,16 +187,31 @@
       }
       if(description.trim()) break;
     }
-    if(!description) description=first(document,'[data-testid="post-description"],[data-test-id="description"],[itemprop="description"]',10000);
+    if(!description) description=first(document,'[data-testid="post-description"],[data-test-id="description"],[itemprop="description"]',10000) || ld.description;
     description=redact(description).replace(/\r/g,'').replace(/\n{3,}/g,'\n\n').trim().slice(0,10000);
-    const price=attributes.find(a=>a.label==='قیمت')?.value || (s==='sheypoor' ? first(document,'main strong',200) : '');
+    const price=attributes.find(a=>a.label==='قیمت' || a.label==='قیمت کل')?.value || (s==='sheypoor' ? (first(document,'main [data-testid*="price"], main strong',200) || ld.price) : ld.price);
     const breadcrumbs=[...new Set([...document.querySelectorAll('[aria-label="breadcrumb"] a,[data-testid="breadcrumbs"] a,.kt-breadcrumbs a,[class*="breadcrumb"] a')].map(e=>text(e,100)).filter(Boolean))];
-    const locationText=s==='divar' ? first(document,'.kt-info-row__title',240) : [...document.querySelectorAll('main div,main span')].filter(e=>e.children.length===0 && visible(e)).map(e=>text(e,240)).find(v=>/پیش[،,]|لحظاتی پیش[،,]/.test(v)) || '';
-    const area=locationText.split(/\sدر\s|پیش[،,]\s*/).at(-1)?.split(/[،,]/).map(v=>clean(v,80)) || [];
-    const images=[...new Set([...document.querySelectorAll(s==='divar'?'img.kt-image-block__image,img[class*="post-image"],img[class*="carousel"]':'img[alt^="slider-img"]')].filter(visible).map(e=>e.currentSrc || e.src).filter(v=>/^https:\/\//.test(v)&&!v.includes('mapimage.divarcdn.com')))].slice(0,30);
-    const category=s==='divar' ? breadcrumbs.slice(0,3).join(' / ') : breadcrumbs.slice(2,4).join(' / ');
-    const city=area[s==='sheypoor'?1:0]||'';
-    return {source:s,url:link,title,topic:clean(extra.topic,80),city:city||clean(extra.city,80),region:area.length>(s==='sheypoor'?2:1)?area.at(-1)||'':clean(extra.region,80),price:clean(redact(price),200),description,category,attributes:attributes.slice(0,60),images,published_at:locationText,searchUrl:extra.searchUrl||'',captured_at:new Date().toISOString()};
+    const locationText=s==='divar' ? first(document,'.kt-info-row__title',240) : [...document.querySelectorAll('main div,main span,main p')].filter(e=>e.children.length===0 && visible(e)).map(e=>text(e,240)).find(v=>/پیش[،,]|لحظاتی پیش[،,]|دقایقی پیش\s+در|ساعت پیش\s+در|روز پیش\s+در/.test(v)) || '';
+    const area=(locationText.split(/\s+در\s+|پیش[،,]\s*/).at(-1)?.split(/[،,]/).map(v=>clean(v,80)).filter(Boolean)) || [];
+    let city=''; let region='';
+    if(s==='sheypoor'){
+      if(area.length>=3){city=area[1]||'';region=area.slice(2).join('، ');}
+      else if(area.length===2){
+        if(provinceNames.has(area[0]) && !['تهران','اصفهان','کرمان','همدان','یزد','قم','قزوین','اردبیل','زنجان','سمنان','ایلام'].includes(area[0])){
+          city=area[1]||'';
+        }else{
+          city=area[0]||'';region=area[1]||'';
+        }
+      }else if(area.length===1){city=area[0]||'';}
+      if(!city && breadcrumbs.length>=2)city=breadcrumbs[1]||'';
+    }else{
+      city=area[0]||'';
+      region=area.length>1?area.slice(1).join('، '):'';
+    }
+    const domImages=[...document.querySelectorAll(s==='divar'?'img.kt-image-block__image,img[class*="post-image"],img[class*="carousel"]':'img[alt^="slider-img"],[class*="gallery"] img,[class*="swiper"] img,img[src*="sheypoor"]')].filter(visible).map(e=>e.currentSrc || e.src);
+    const images=[...new Set([...domImages,...ld.images].filter(v=>/^https:\/\//.test(v)&&!v.includes('mapimage.divarcdn.com')))].slice(0,30);
+    const category=(s==='divar' ? breadcrumbs.slice(0,3).join(' / ') : breadcrumbs.slice(2,4).join(' / ')) || ld.category;
+    return {source:s,url:link,title,topic:clean(extra.topic,80),city:city||clean(extra.city,80),region:region||clean(extra.region,80),price:clean(redact(price),200),description,category,attributes:attributes.slice(0,60),images,published_at:locationText,searchUrl:extra.searchUrl||'',captured_at:new Date().toISOString()};
   }
   async function ready(kind='detail', timeout=15000) {
     const start=Date.now(); let previous=''; let stableSince=Date.now();let lastError='';

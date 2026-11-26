@@ -9,7 +9,31 @@
     catch(error){throw new Error(channelError(error));}
   };
   let loginAttempt=null,operationBusy=false,lastNotice='',lastBlocked=false;
-  async function alertBlock(){try{if(reader.blocked())await send('site-challenge');}catch{/* The visible error remains even when the worker is unavailable. */}}
+  let effectiveLimits={intervalMs:30000,hourlyLimit:20,maxAds:20};
+  async function syncLimits(){
+    try{
+      const stored=await chrome.storage?.local?.get('rateLimitConfig');
+      const cfg=stored?.rateLimitConfig;
+      if(cfg&&typeof cfg==='object'){
+        const per=cfg.perSourceLimits?.[source];
+        effectiveLimits={
+          intervalMs:Math.max(1000,Math.min(60000,Number(per?.intervalMs??cfg.browserIntervalMs)||30000)),
+          hourlyLimit:Math.max(5,Math.min(500,Number(per?.hourlyLimit??cfg.hourlyBrowserLimit)||20)),
+          maxAds:Math.max(1,Math.min(100,Number(per?.maxAds??cfg.maxBrowserAds)||20)),
+        };
+        const limitInput=find('#limit');
+        if(limitInput){
+          limitInput.max=String(effectiveLimits.maxAds);
+          if(Number(limitInput.value)===20||Number(limitInput.value)>effectiveLimits.maxAds){
+            limitInput.value=String(effectiveLimits.maxAds);
+          }
+        }
+        const quotaEl=find('.quota');
+        if(quotaEl)quotaEl.textContent=`سقف ${effectiveLimits.hourlyLimit} درخواست/ساعت · فاصله ${Math.round(effectiveLimits.intervalMs/1000)} ثانیه · کپچا دستی`;
+      }
+    }catch{}
+  }
+  async function alertBlock(){try{if(reader.blocked())await send('site-challenge');}catch{}}
   chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if(sender.id!==chrome.runtime.id||!['login','login-status','contact-ready','reveal-contact','search','detail'].includes(message?.command))return;
     const execute=async()=>{
@@ -19,7 +43,7 @@
       if(message.command==='reveal-contact')return await revealAndSave(message);
       if(message.command==='search'){
         if(message.filters&&(message.filters.selectCity||message.filters.district))await globalThis.LeadRadarLocationControls.apply(message.filters);
-        await reader.ready('search',20000);const search=reader.search();
+        await reader.ready('search',20000);const search=reader.search(message.limit||100);
         if(message.filters){search.context.city=message.filters.cityLabel;search.context.region=message.filters.district||'';search.items=search.items.map(item=>({...item,city:search.context.city,region:search.context.region,searchUrl:search.context.searchUrl}));}
         return {search};
       }
@@ -35,7 +59,7 @@
       let permit=await send('contact-permit',{payload:{source,url:ad.url,basis,confirmed:true,requestId}});
       if(permit?.allowed===false){
         const wait=Math.max(0,Number(permit.retryAt)-Date.now());
-        if(!Number.isFinite(wait)||wait>31000)throw new Error('زمان انتظار نامعتبر است؛ ثبت تماس انجام نشد.');
+        if(!Number.isFinite(wait)||wait>Math.max(31000,effectiveLimits.intervalMs+5000))throw new Error('زمان انتظار نامعتبر است؛ ثبت تماس انجام نشد.');
         status(`انتظار ${Math.ceil(wait/1000)} ثانیه برای ریت‌لیمیت؛ صف موقتاً نگه داشته شده…`);
         await new Promise(resolve=>setTimeout(resolve,wait+50));
         if(reader.detail()?.url!==ad.url)throw new Error('آگهی در زمان انتظار عوض شد؛ ثبت انجام نشد.');
@@ -59,16 +83,16 @@
   const host=document.createElement('div');host.id='lead-radar-extension';host.style.cssText='position:fixed!important;left:16px!important;bottom:16px!important;z-index:2147483647!important;direction:rtl!important;max-width:calc(100vw - 32px)!important';
   const root=host.attachShadow({mode:'closed'});
   root.innerHTML=`<style>
-  *{box-sizing:border-box} .box{width:288px;max-width:calc(100vw - 32px);background:#14151d;color:#efedf7;border:1px solid #353442;border-radius:18px;box-shadow:0 12px 38px #0006;font:12px/1.8 Tahoma,Arial;direction:rtl;overflow:hidden}
-  .top{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #2d2d38}.brand{display:flex;align-items:center;gap:8px;font-weight:bold}.brand svg{color:#c7b5ff}.version{font:10px Arial;color:#b6afc9;margin-inline-start:4px}.body{padding:12px 14px}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
-  p{color:#aaa6bc;margin:7px 0 11px;font-size:11px}button{display:flex;justify-content:center;align-items:center;gap:7px;width:100%;border:1px solid transparent;border-radius:10px;background:#c7b5ff;color:#241a37;font:bold 12px Tahoma;padding:11px;cursor:pointer;min-height:40px;margin:7px 0}button:hover{filter:brightness(1.07)}button:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid #d9cbff;outline-offset:3px}button:disabled{opacity:.5;cursor:wait}.secondary{background:#252530;color:#e3dfef;border-color:#3a3948}.small{width:30px;min-height:28px;padding:0;margin:0;background:transparent;color:#aaa6bc}.connection{display:flex;align-items:center;gap:6px;color:#aaa6bc;font-size:10px;margin-bottom:10px}.connection:before{content:'';width:6px;height:6px;background:#d8a969;border-radius:50%}.connection[data-ready=true]:before{background:#87d4ac}.status{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:#cfc7e5}.status:not(:empty){border-top:1px solid #33313f;padding-top:10px;margin-top:10px}.error{color:#ffb8bd}.quota{font-size:10px;color:#8e899e}.tools{display:flex;gap:6px}.tools button{font-size:10px;padding:8px}.progress{font-size:10px;color:#aaa6bc;margin:8px 0}.inline{display:flex;gap:6px}.inline button{flex:1}.inline .danger{color:#ffbbc2}details{margin:8px 0;color:#aaa6bc;font-size:11px}summary{cursor:pointer;padding:6px 0}input[type=number]{width:100%;padding:9px;background:#1c1c26;color:#eee;border:1px solid #3a3948;border-radius:8px;font:inherit}button[hidden],div[hidden]{display:none!important}
-  </style><section class="box" aria-label="دستیار رادار"><header class="top"><div class="brand">${icons.radar} رادار <span class="version">${version}</span></div><button class="small" id="min" aria-label="جمع‌کردن یا بازکردن رادار">−</button></header><div class="body"><div id="connection" class="connection" role="status">بررسی اتصال…</div><p id="mode"></p><div id="batch"><button id="extract">شروع بررسی جزئیات</button><details><summary>تعداد آگهی</summary><input aria-label="تعداد آگهی" id="limit" type="number" min="1" max="20" value="20"></details></div><div id="contact"><button id="phone">${icons.phone} ثبت تماس کسب‌وکار</button><details><summary>روش دیگر ثبت تماس</summary><p>فقط اگر واقعاً رضایت مستقیم صاحب شماره را داری:</p><button class="secondary" id="consented-phone">ثبت با رضایت مستقیم</button></details></div><div class="inline"><button id="resume" class="secondary" hidden>حل کردم؛ ادامه</button><button id="stop" class="secondary danger" hidden>توقف صف</button></div><div id="progress" class="progress" role="status"></div><div class="tools"><button id="dashboard" class="secondary">${icons.panel} پنل و اکسل</button><button id="notifications" class="secondary">${icons.bell} هشدار</button></div><details><summary>ابزار و بررسی اتصال</summary><button id="check-connection" class="secondary">بررسی اتصال</button><button id="capture" class="secondary">ثبت فقط جزئیات</button><button id="settings" class="secondary">تنظیم اتصال</button></details><div class="quota">هر سایت: حداکثر ۲۰ درخواست در ساعت · کپچا دستی</div><div id="status" class="status" role="status" aria-live="polite"></div></div></section>`;
+  *{box-sizing:border-box} .box{width:296px;max-width:calc(100vw - 32px);background:rgba(15,22,35,0.96);backdrop-filter:blur(14px);color:#f8fafc;border:1px solid rgba(129,140,248,0.28);border-radius:18px;box-shadow:0 16px 44px rgba(0,0,0,0.55);font:12px/1.8 Tahoma,Arial;direction:rtl;overflow:hidden}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:13px 15px;border-bottom:1px solid rgba(255,255,255,0.08)}.brand{display:flex;align-items:center;gap:8px;font-weight:bold}.brand svg{color:#a5b4fc}.version{font:10px Arial;color:#94a3b8;margin-inline-start:4px}.body{padding:12px 14px}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+  p{color:#94a3b8;margin:7px 0 11px;font-size:11px}button{display:flex;justify-content:center;align-items:center;gap:7px;width:100%;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#818cf8,#6366f1);color:#fff;font:bold 12px Tahoma;padding:10px;cursor:pointer;min-height:40px;margin:7px 0;transition:filter .15s}button:hover:not(:disabled){filter:brightness(1.08)}button:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}button:disabled{opacity:.5;cursor:wait}.secondary{background:rgba(255,255,255,0.07);color:#e2e8f0;border-color:rgba(255,255,255,0.12)}.small{width:30px;min-height:28px;padding:0;margin:0;background:rgba(255,255,255,0.06);color:#cbd5e1;border-radius:8px}.connection{display:flex;align-items:center;gap:6px;color:#cbd5e1;font-size:10px;margin-bottom:10px}.connection:before{content:'';width:7px;height:7px;background:#fbbf24;border-radius:50%}.connection[data-ready=true]:before{background:#34d399;box-shadow:0 0 8px #34d399}.status{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:#e2e8f0}.status:not(:empty){border-top:1px solid rgba(255,255,255,0.08);padding-top:10px;margin-top:10px}.error{color:#fda4af}.quota{font-size:10px;color:#94a3b8;margin-top:6px}.tools{display:flex;gap:6px}.tools button{font-size:10px;padding:8px}.progress{font-size:10px;color:#a5b4fc;margin:8px 0}.inline{display:flex;gap:6px}.inline button{flex:1}.inline .danger{color:#fda4af}details{margin:8px 0;color:#94a3b8;font-size:11px}summary{cursor:pointer;padding:6px 0}input[type=number]{width:100%;padding:9px;background:#0b111c;color:#f8fafc;border:1px solid rgba(255,255,255,0.14);border-radius:8px;font:inherit}button[hidden],div[hidden]{display:none!important}
+  </style><section class="box" aria-label="دستیار رادار"><header class="top"><div class="brand">${icons.radar} رادار <span class="version">${version}</span></div><button class="small" id="min" aria-label="جمع‌کردن یا بازکردن رادار">−</button></header><div class="body"><div id="connection" class="connection" role="status">بررسی اتصال…</div><p id="mode"></p><div id="batch"><button id="extract">شروع بررسی جزئیات</button><details><summary>تعداد آگهی</summary><input aria-label="تعداد آگهی" id="limit" type="number" min="1" max="100" value="20"></details></div><div id="contact"><button id="phone">${icons.phone} ثبت تماس کسب‌وکار</button><details><summary>روش دیگر ثبت تماس</summary><p>فقط اگر واقعاً رضایت مستقیم صاحب شماره را داری:</p><button class="secondary" id="consented-phone">ثبت با رضایت مستقیم</button></details></div><div class="inline"><button id="resume" class="secondary" hidden>حل کردم؛ ادامه</button><button id="stop" class="secondary danger" hidden>توقف صف</button></div><div id="progress" class="progress" role="status"></div><div class="tools"><button id="dashboard" class="secondary">${icons.panel} پنل و اکسل</button><button id="notifications" class="secondary">${icons.bell} هشدار</button></div><details><summary>ابزار و بررسی اتصال</summary><button id="check-connection" class="secondary">بررسی اتصال</button><button id="capture" class="secondary">ثبت فقط جزئیات</button><button id="settings" class="secondary">تنظیم اتصال</button></details><div class="quota">هر سایت: حداکثر ۲۰ درخواست در ساعت · کپچا دستی</div><div id="status" class="status" role="status" aria-live="polite"></div></div></section>`;
   document.body.append(host);
   const find=id=>root.querySelector(id);
   const status=(message,error=false)=>{lastNotice=message;find('#status').textContent=message;find('#status').classList.toggle('error',error);};
   const action=(id,fn)=>find(id).addEventListener('click',async event=>{if(operationBusy)return;operationBusy=true;find(id).disabled=true;try{await fn(event);}catch(error){status(channelError(error),true);}finally{operationBusy=false;find(id).disabled=false;}});
-  action('#extract',async()=>{status('خواندن نتایج بارگذاری‌شده…');await reader.ready('search');const job=await send('start-run',{search:reader.search(),limit:Number(find('#limit').value)});status(`صف ${job.total} آگهی شروع شد؛ پیشرفت در پنل نمایش داده می‌شود.`);});
-  action('#capture',async()=>{const detail=location.pathname.startsWith('/v/');await reader.ready(detail?'detail':'search');const result=await send('capture',{payload:{source,mode:detail?'detail':'search',items:detail?[reader.detail()]:reader.search().items}});status(`${result.saved} تازه؛ ${result.duplicate} تکراری به‌روز شد.`);});
+  action('#extract',async()=>{status('خواندن نتایج بارگذاری‌شده…');await reader.ready('search');const lim=Number(find('#limit').value);const job=await send('start-run',{search:reader.search(lim),limit:lim});status(`صف ${job.total} آگهی شروع شد؛ پیشرفت در پنل نمایش داده می‌شود.`);});
+  action('#capture',async()=>{const detail=location.pathname.startsWith('/v/');await reader.ready(detail?'detail':'search');const result=await send('capture',{payload:{source,mode:detail?'detail':'search',items:detail?[reader.detail()]:reader.search(100).items}});status(`${result.saved} تازه؛ ${result.duplicate} تکراری به‌روز شد.`);});
   const autoSavedUrls=new Set();let autoTimer=null,autoRunning=false;
   async function checkAutoCapture(){
     if(autoRunning||operationBusy||document.hidden)return;
@@ -113,7 +137,7 @@
     }finally{autoRunning=false;}
   }
   function scheduleAutoCapture(){clearTimeout(autoTimer);if(location.pathname.startsWith('/v/')){autoTimer=setTimeout(()=>void checkAutoCapture(),1800);}}
-  for(const [id,basis] of [['#phone','public-business'],['#consented-phone','direct-consent']])action(id,async event=>{
+  for(const [id,basis] of [['#phone','public-business'],['#consented-phone','direct-consent']])action(id,async()=>{
     const ad=reader.detail();if(!ad)throw new Error('آگهی هنوز آماده نیست.');
     find('#phone').disabled=true;find('#consented-phone').disabled=true;
     try{
@@ -127,15 +151,16 @@
   });
   for(const id of ['settings','dashboard','stop','resume'])action('#'+id,async()=>{await send(id==='settings'?'options':id);});
   action('#notifications',async()=>{await send('options');status('در تنظیمات افزونه، اعلان را فعال و دکمهٔ تست اعلان را بزن.');});
-  async function connection(){try{const state=await send('connection-status');find('#connection').textContent=state.connected?'متصل به بانک همین کامپیوتر':state.message||'اتصال برقرار نیست';find('#connection').dataset.ready=String(state.connected===true);}catch(error){find('#connection').textContent=channelError(error);find('#connection').dataset.ready='false';}}
+  async function connection(){try{const state=await send('connection-status');find('#connection').textContent=state.connected?'متصل به بانک همین کامپیوتر':state.message||'اتصال برقرار نیست';find('#connection').dataset.ready=String(state.connected===true);void syncLimits();}catch(error){find('#connection').textContent=channelError(error);find('#connection').dataset.ready='false';}}
   action('#check-connection',connection);
   find('#min').onclick=()=>{find('.body').hidden=!find('.body').hidden;find('#min').textContent=find('.body').hidden?'+':'−';};
   function mode(){const detail=location.pathname.startsWith('/v/'),search=location.pathname.startsWith('/s/'),hidden=detail&&reader.contactHidden();find('#batch').hidden=!search;find('#capture').hidden=!detail&&!search;find('#contact').hidden=!detail;if(!operationBusy){find('#phone').disabled=hidden;find('#consented-phone').disabled=hidden;}find('#mode').textContent=hidden?'آگهی‌گذار شماره را مخفی کرده؛ این آگهی فقط امکان چت دارد.':search?'جزئیات نتایجِ بارگذاری‌شده بررسی می‌شود.':detail?'تماس همین آگهی، با مبنای عمومی کسب‌وکار یا رضایت مستقیم.':'ورود از حساب‌های افزونه؛ کد فقط در خود سایت.';if(detail&&!hidden)scheduleAutoCapture();}
   function progress(job){find('#progress').textContent=job?`${job.topic||''} · ${job.processed}/${job.total} · ${job.message}`:'';find('#resume').hidden=job?.status!=='paused'||job.destinationRetired===true;find('#stop').hidden=!job||!['running','paused'].includes(job.status);}
-  chrome.storage.local.get('captureJob').then(data=>progress(data.captureJob));chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.captureJob)progress(changes.captureJob.newValue);});
+  chrome.storage.local.get('captureJob').then(data=>progress(data.captureJob));
+  chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'){if(changes.captureJob)progress(changes.captureJob.newValue);if(changes.rateLimitConfig)void syncLimits();}});
   const ready=()=>setTimeout(()=>send('ready').catch(error=>{if(!operationBusy&&!lastNotice)status(channelError(error),true);}),1000);
   function inspectBlock(){mode();const blocked=reader.blocked();if(blocked&&!lastBlocked){status('کپچا یا محدودیت سایت؛ در همین برگه دستی حل کن.',true);void alertBlock();}lastBlocked=blocked;}
   let blockTimer;const observer=new MutationObserver(()=>{clearTimeout(blockTimer);blockTimer=setTimeout(inspectBlock,800);});observer.observe(document.body,{childList:true,subtree:true});
-  mode();ready();void connection();inspectBlock();let lastUrl=location.href;
+  void syncLimits();mode();ready();void connection();inspectBlock();let lastUrl=location.href;
   setInterval(()=>{if(lastUrl!==location.href){lastUrl=location.href;lastNotice='';lastBlocked=false;status('');mode();ready();void connection();scheduleAutoCapture();}},1000);
 })();

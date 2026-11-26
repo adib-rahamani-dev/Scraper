@@ -1,12 +1,26 @@
 {
   "manifest_version": 3,
   "name": "رادار لید | دستیار محلی کسب‌وکار",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "key": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAii2vrMGnkSBhIbrTBmNCf2A/0MDVMfDOv9jfL8vDLVREe3B3nJfkMZr+JkNvpXGdx9DC5UICAlC+PwtnHwirVhVbmNhYo3WRlPh++px03h//HMuE71/2TzOtaDs2t19bwdnaWQFG10z76tfSSMCu1ltPaSFd6ovjp+cSY/d/FPEyYzTW0R+uVT33ExhRobh0V0Idvrv3OkUNk+DA5jHQSlavUMv05L2TnYRmPXrKg6aiSOOsteM6qZN5O6dNdroaWsQ6fyhN7YyEoDY6DeHkQ8kSd+Jyhn3aUaa6LM+ZRczWgRSjOt1VnSoPwGSOu2Lqi/RyT3CaoNQ2ral9zeilgx7/XpB87B8mVA8XqTbZNXJMkhAnriUWxD2QCpagz/CO6jRq2VZ2yoKEscu18Gs6CbZVHXumypL+dLLKshJUoxrUBv1km0an9l2EDpBEsGGQQiRJofdCob1MQdiynFPl0PQVGtk9qM3lIUOCgLKti8kmkxv7H4lJ6W9A4IJREtOHAgMBAAE=",
-  "description": "پنل محلی، جزئیات آگهی، تماس انتخابی و کسب‌وکارهای نقشه؛ کپچا با هشدار و حل دستی.",
+  "description": "پنل محلی، استخراج دقیق دیوار، شیپور، گوگل مپ، نشان، بلد و کتاب اول با کنترل کامل ریت‌لیمیت.",
   "permissions": ["storage", "alarms", "nativeMessaging"],
   "optional_permissions": ["notifications"],
-  "host_permissions": ["http://127.0.0.1:4300/*", "https://divar.ir/*", "https://www.divar.ir/*", "https://sheypoor.com/*", "https://www.sheypoor.com/*", "https://www.google.com/maps/*", "https://google.com/maps/*", "https://maps.google.com/*", "https://neshan.org/maps/*", "https://balad.ir/*"],
+  "host_permissions": [
+    "http://127.0.0.1:4300/*",
+    "http://localhost:4300/*",
+    "https://divar.ir/*",
+    "https://www.divar.ir/*",
+    "https://sheypoor.com/*",
+    "https://www.sheypoor.com/*",
+    "https://www.google.com/maps/*",
+    "https://google.com/maps/*",
+    "https://maps.google.com/*",
+    "https://neshan.org/maps/*",
+    "https://balad.ir/*",
+    "https://avval.ir/*",
+    "https://www.avval.ir/*"
+  ],
   "action": { "default_popup": "popup.html", "default_title": "رادار لید" },
   "background": { "service_worker": "background.js" },
   "options_page": "options.html",
@@ -15,10 +29,20 @@
     "js": ["page-reader.js", "login.js", "location-controls.js", "content.js"],
     "run_at": "document_idle"
   },{
-    "matches":["http://127.0.0.1:4300/*"],
-    "js":["panel-bridge.js"],"run_at":"document_idle"
+    "matches": ["http://127.0.0.1:4300/*", "http://localhost:4300/*"],
+    "js": ["panel-bridge.js"],
+    "run_at": "document_idle"
   },{
-    "matches":["https://www.google.com/maps/*", "https://google.com/maps/*", "https://maps.google.com/*", "https://neshan.org/maps/*", "https://balad.ir/*"],
-    "js":["business-reader.js", "business-content.js"],"run_at":"document_idle"
+    "matches": [
+      "https://www.google.com/maps/*",
+      "https://google.com/maps/*",
+      "https://maps.google.com/*",
+      "https://neshan.org/maps/*",
+      "https://balad.ir/*",
+      "https://avval.ir/*",
+      "https://www.avval.ir/*"
+    ],
+    "js": ["business-reader.js", "business-content.js"],
+    "run_at": "document_idle"
   }]
 }

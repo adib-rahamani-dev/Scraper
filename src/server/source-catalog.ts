@@ -66,9 +66,9 @@ export const sourceCatalog: SourceCatalogItem[] = [
   },
   {
     id: 'avval', label: 'کتاب اول',
-    description: 'بانک مشاغل برای بررسی در مرورگر؛ برخی اطلاعات نیازمند عضویت هستند',
+    description: 'بانک مشاغل و اصناف ایران؛ استخراج دقیق اطلاعات و شمارهٔ عمومی با افزونه',
     homepage: 'https://avval.ir', supportsCity: true, access: 'browser-only',
-    captureMode: 'directory-review', capabilityLabel: 'بازکردن جستجوی مشاغل؛ استخراج خودکار ندارد', searchMethod: 'url',
+    captureMode: 'directory-review', capabilityLabel: 'ثبت مستقیم کسب‌وکارهای عمومی از صفحهٔ کتاب اول با افزونه', searchMethod: 'url',
   },
 ];
 

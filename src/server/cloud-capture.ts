@@ -60,7 +60,7 @@ export function saveCapturedBatch(sourceValue: unknown, itemsValue: unknown, mod
   const source = parseSource(sourceValue);
   const mode = modeValue === 'detail' ? 'detail' : modeValue === 'search' ? 'search' : null;
   if (!mode) throw new Error('نوع برداشت نامعتبر است.');
-  if (!Array.isArray(itemsValue) || itemsValue.length < 1 || itemsValue.length > (mode === 'detail' ? 1 : 40)) {
+  if (!Array.isArray(itemsValue) || itemsValue.length < 1 || itemsValue.length > (mode === 'detail' ? 1 : 100)) {
     throw new Error('تعداد آگهی‌های این برداشت نامعتبر است.');
   }
   const items = itemsValue.map(item => normalizeCapture(source, item));
@@ -159,6 +159,31 @@ export function updateCapturedAd(id: number, status: string, note: string): Capt
   db.prepare('UPDATE captured_ads SET status = ?, note = ?, updated_at = ? WHERE id = ?')
     .run(status, cleanText(note, 2000), new Date().toISOString(), id);
   return db.prepare('SELECT * FROM captured_ads WHERE id = ?').get(id) as CapturedAd | undefined ?? null;
+}
+
+export function bulkUpdateCapturedAds(ids: number[], status: string): number {
+  if (!['new', 'reviewing', 'contacted', 'done'].includes(status)) throw new Error('وضعیت نامعتبر است.');
+  const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+  if (!validIds.length) return 0;
+  const now = new Date().toISOString();
+  const placeholders = validIds.map(() => '?').join(',');
+  return Number(db.prepare(`UPDATE captured_ads SET status = ?, updated_at = ? WHERE id IN (${placeholders})`).run(status, now, ...validIds).changes);
+}
+
+export function deleteCapturedAdsByIds(ids: number[]): number {
+  const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+  if (!validIds.length) return 0;
+  const placeholders = validIds.map(() => '?').join(',');
+  db.exec('BEGIN');
+  try {
+    db.prepare(`DELETE FROM captured_ads_members WHERE ad_id IN (${placeholders})`).run(...validIds);
+    const changes = Number(db.prepare(`DELETE FROM captured_ads WHERE id IN (${placeholders})`).run(...validIds).changes);
+    db.exec('COMMIT');
+    return changes;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function capturedCsv(ads: CapturedAd[]): string {

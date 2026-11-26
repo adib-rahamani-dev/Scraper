@@ -42,7 +42,7 @@ export function initializeCaptureData(db: DatabaseSync, table: CaptureTable) {
 export function createCaptureRun(db: DatabaseSync, table: CaptureTable, sourceValue: unknown, raw: Record<string,unknown>): CaptureRun {
   const source=parseSource(sourceValue); const searchUrl=String(raw.searchUrl ?? ''); const ctx=searchPageContext(source,searchUrl);
   if(!ctx) throw new Error('آدرس جست‌وجوی رسمی نامعتبر است.');
-  const total=Number(raw.total); if(!Number.isSafeInteger(total)||total<1||total>40) throw new Error('هر اجرا باید ۱ تا ۴۰ آگهی داشته باشد.');
+  const total=Number(raw.total); if(!Number.isSafeInteger(total)||total<1||total>100) throw new Error('هر اجرا باید ۱ تا ۱۰۰ آگهی داشته باشد.');
   const run:CaptureRun={id:randomUUID(),source,topic:cleanText(raw.topic,80)||ctx.topic,city:cleanText(raw.city,80)||ctx.city,region:cleanText(raw.region,80),search_url:searchUrl.slice(0,3000),status:'running',total,processed:0,failed:0,message:'در حال استخراج جزئیات',created_at:new Date().toISOString(),updated_at:new Date().toISOString()};
   db.prepare(`INSERT INTO ${table}_runs (id,source,topic,city,region,search_url,status,total,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
     .run(run.id,run.source,run.topic,run.city,run.region,run.search_url,run.status,run.total,run.created_at,run.updated_at);

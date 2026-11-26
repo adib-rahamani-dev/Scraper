@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Download, ExternalLink, KeyRound, RefreshCw, ShieldCheck, Trash2, Phone, CheckCheck } from 'lucide-react';
+import { Copy, Download, ExternalLink, KeyRound, RefreshCw, ShieldCheck, Trash2, Phone, CheckCheck, Image as ImageIcon } from 'lucide-react';
 import HistoryControls from './HistoryControls';
 import { browserCommand } from './browser-bridge';
+import { iranPhoneAreaInfo } from '../shared/iran-geography';
 
-type Ad = { id: number; source: 'divar' | 'sheypoor'; title: string; url: string; topic: string; city: string; region: string; price: string; description: string; phone: string | null; contact_basis: string; note: string; status: 'new' | 'reviewing' | 'contacted' | 'done'; saved_at: string };
+type Ad = { id: number; source: 'divar' | 'sheypoor'; title: string; url: string; topic: string; city: string; region: string; price: string; description: string; phone: string | null; contact_basis: string; note: string; status: 'new' | 'reviewing' | 'contacted' | 'done'; saved_at: string; images?: string };
 type TokenStatus = { active: boolean; createdAt: string | null; expiresAt: string | null };
 type CaptureRun = {id:string;source:string;topic:string;city:string;status:string;total:number;processed:number;failed:number;message:string;created_at:string;search_url:string};
 const runStatus: Record<string, string> = { running: 'در حال اجرا', paused: 'متوقف', completed: 'تکمیل‌شده', partial: 'تکمیل ناقص', cancelled: 'لغوشده', failed: 'ناموفق' };
@@ -39,6 +40,7 @@ export default function CloudCaptureView({localMode=false,sourceFilter=''}:{loca
   const [runs,setRuns]=useState<CaptureRun[]>([]);
   const [runId,setRunId]=useState('');
   const [followLatest,setFollowLatest]=useState(true);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const requestGeneration=useRef(0);
   const pendingSaves=useRef(0);
   const [page,setPage]=useState(1);
@@ -85,6 +87,29 @@ export default function CloudCaptureView({localMode=false,sourceFilter=''}:{loca
     catch (caught) { setError(caught instanceof Error ? caught.message : 'ذخیره ممکن نشد.');throw caught; }
     finally { pendingSaves.current--; }
   };
+  const bulkStatus = async (nextStatus: Ad['status']) => {
+    if (localMode || !selectedIds.length) return;
+    setBusy(true); setError('');
+    try {
+      const res = await globalRequest<{ changed: number }>('/api/captured-ads/bulk-status', { method: 'POST', body: JSON.stringify({ ids: selectedIds, status: nextStatus }) });
+      setAds(items => items.map(item => selectedIds.includes(item.id) ? { ...item, status: nextStatus } : item));
+      setNotice(`وضعیت ${res.changed.toLocaleString('fa-IR')} آگهی تغییر کرد.`);
+      setSelectedIds([]);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'تغییر گروهی انجام نشد.'); }
+    finally { setBusy(false); }
+  };
+  const bulkDelete = async () => {
+    if (localMode || !selectedIds.length) return;
+    if (!window.confirm(`حذف ${selectedIds.length} آگهی انتخاب‌شده از بانک افزونه؟`)) return;
+    setBusy(true); setError('');
+    try {
+      const res = await globalRequest<{ changed: number }>('/api/captured-ads/bulk-delete', { method: 'POST', body: JSON.stringify({ ids: selectedIds, confirm: true }) });
+      setNotice(`${res.changed.toLocaleString('fa-IR')} آگهی حذف شد.`);
+      setSelectedIds([]);
+      await refresh();
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'حذف گروهی انجام نشد.'); }
+    finally { setBusy(false); }
+  };
   const importLocal = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 1_800_000) { setError('فایل بزرگ‌تر از حد مجاز است؛ آن را به دسته‌های کوچک‌تر تقسیم کن.'); return; }
@@ -109,24 +134,46 @@ export default function CloudCaptureView({localMode=false,sourceFilter=''}:{loca
   const pages=Math.max(1,Math.ceil(ads.length/30));
   const currentPage=Math.min(page,pages);
   const pageAds=ads.slice((currentPage-1)*30,currentPage*30);
+  const toggleSelect=(id:number)=>setSelectedIds(curr=>curr.includes(id)?curr.filter(x=>x!==id):[...curr,id]);
+  const toggleAllPage=()=>{
+    const pageIds=pageAds.map(a=>a.id);
+    const allSelected=pageIds.every(id=>selectedIds.includes(id));
+    setSelectedIds(curr=>allSelected?curr.filter(id=>!pageIds.includes(id)):[...new Set([...curr,...pageIds])]);
+  };
+
   return <div className="cloud-view">
     <div className="page-head"><div><p>{localMode?'بانک مرورگر همراه — جدا از افزونه':'بانک افزونهٔ متصل به همین پنل'}</p><h1>آگهی‌های مرورگر</h1><span>جزئیات هر جست‌وجو و تماس‌های ثبت‌شدهٔ آگهی‌های انتخابی.</span></div><div className="page-actions"><button className="ghost-button" onClick={() => void refresh()}><RefreshCw size={16} /> تازه‌سازی</button><a className="primary-button" href={`${exportPath}.xlsx?${query}`}><Download size={17} /> اکسل XLSX</a><a className="ghost-button" href={`${exportPath}.csv?${query}`}>CSV</a></div></div>
     {error && <div className="cloud-message cloud-error" role="alert">{error}</div>}{notice && <div className="cloud-message" role="status">{notice}</div>}
     <section hidden={localMode} className="capture-welcome panel"><div><span className="capture-connection"><i className={tokenStatus?.active?'connected':''} />{tokenStatus?.active?'کلید اتصال فعال':'افزونه را متصل کن'}</span><h2>جست‌وجو در Chrome خودت</h2><p>موضوع و شهر را بده؛ جزئیات جمع می‌شوند. تماس انتخابی را با دکمهٔ زیر همان آگهی ثبت کن.</p></div><a className="ghost-button" href="/lead-radar-extension.zip" download title="دانلود افزونه"><Download size={17} /> افزونه</a>{!tokenStatus?.active&&<button className="primary-button" disabled={busy} onClick={()=>void createToken()}><KeyRound size={17}/> اتصال</button>}</section>
-    <details hidden={localMode} className="panel capture-disclosure" open={Boolean(freshToken)}><summary><KeyRound size={19} /> اتصال افزونه به این کامپیوتر</summary><div className="cloud-setup"><div><p>۱. <a href="/lead-radar-extension.zip" download>افزونهٔ ۳ را دانلود و استخراج کن.</a> ۲. در chrome://extensions با Load unpacked نصب کن؛ برای نسخهٔ قبلی فایل‌ها را جایگزین و Reload بزن. ۳. همین پنل را در همان Chrome باز کن و دکمهٔ اتصال را بزن.</p><p>اگر اتصال مستقیم ممکن نشد، کلید را در تنظیمات افزونه وارد کن. اطلاعات، شماره‌ها و خروجی‌ها فقط در پایگاه SQLite همین کامپیوتر ذخیره می‌شوند؛ ورود و کد پیامکی داخل سایت اصلی است.</p></div><div className="cloud-key-actions"><div className="cloud-token-state">{tokenStatus?.active ? `کلید محلی فعال تا ${new Date(tokenStatus.expiresAt!).toLocaleDateString('fa-IR')}` : 'افزونه هنوز به بانک محلی متصل نشده.'}</div><button className="primary-button" disabled={busy} onClick={() => void createToken()}><KeyRound size={16} /> {tokenStatus?.active ? 'اتصال مجدد / کلید جدید' : 'اتصال افزونه به پنل محلی'}</button>{tokenStatus?.active && <button className="ghost-button" disabled={busy} onClick={() => void revokeToken()}><Trash2 size={16} /> قطع اتصال</button>}</div>{freshToken && <div className="cloud-fresh-token"><code dir="ltr">{freshToken}</code><button className="ghost-button" onClick={() => void navigator.clipboard.writeText(freshToken)}><Copy size={16} /> کپی کلید</button></div>}</div></details>
+    <details hidden={localMode} className="panel capture-disclosure" open={Boolean(freshToken)}><summary><KeyRound size={19} /> اتصال افزونه به این کامپیوتر</summary><div className="cloud-setup"><div><p>۱. <a href="/lead-radar-extension.zip" download>افزونهٔ جدید را دانلود و استخراج کن.</a> ۲. در chrome://extensions با Load unpacked نصب کن؛ برای نسخهٔ قبلی فایل‌ها را جایگزین و Reload بزن. ۳. همین پنل را در همان Chrome باز کن و دکمهٔ اتصال را بزن.</p><p>اگر اتصال مستقیم ممکن نشد، کلید را در تنظیمات افزونه وارد کن. اطلاعات، شماره‌ها و خروجی‌ها فقط در پایگاه SQLite همین کامپیوتر ذخیره می‌شوند؛ ورود و کد پیامکی داخل سایت اصلی است.</p></div><div className="cloud-key-actions"><div className="cloud-token-state">{tokenStatus?.active ? `کلید محلی فعال تا ${new Date(tokenStatus.expiresAt!).toLocaleDateString('fa-IR')}` : 'افزونه هنوز به بانک محلی متصل نشده.'}</div><button className="primary-button" disabled={busy} onClick={() => void createToken()}><KeyRound size={16} /> {tokenStatus?.active ? 'اتصال مجدد / کلید جدید' : 'اتصال افزونه به پنل محلی'}</button>{tokenStatus?.active && <button className="ghost-button" disabled={busy} onClick={() => void revokeToken()}><Trash2 size={16} /> قطع اتصال</button>}</div>{freshToken && <div className="cloud-fresh-token"><code dir="ltr">{freshToken}</code><button className="ghost-button" onClick={() => void navigator.clipboard.writeText(freshToken)}><Copy size={16} /> کپی کلید</button></div>}</div></details>
     <details hidden={localMode} className="panel capture-disclosure"><summary>واردکردن داده‌های همراه به بانک افزونه</summary><div className="cloud-import"><div><p>از همراه <a href="http://127.0.0.1:4311/api/export.json" target="_blank" rel="noreferrer">خروجی JSON محلی</a> بگیر و اینجا وارد کن. هیچ داده‌ای به ابر ارسال نمی‌شود؛ شماره‌های تکراری بررسی می‌شوند.</p></div><label>انتخاب فایل JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void importLocal(file); }} /></label></div></details>
     <div className="cloud-stats"><span>آگهی‌های این فیلتر: <b>{ads.length.toLocaleString('fa-IR')}</b></span><span>شمارهٔ ثبت‌شده: <b>{totalPhones.toLocaleString('fa-IR')}</b></span><span><ShieldCheck size={15} /> شماره فقط پس از نمایان‌شدن و تأیید دستی ثبت می‌شود.</span></div>
 <section className="panel capture-results-toolbar"><div className="capture-results-heading"><h2>نتایج و تاریخچهٔ جست‌وجو</h2><div className="history-actions"><a className="primary-button" href={`${exportPath}.xlsx?${query}`}><Download size={16}/> دریافت اکسل</a><a className="ghost-button" href={`${exportPath}.csv?${query}`}>CSV</a></div><span>{runs.length.toLocaleString('fa-IR')} اجرا در تاریخچه</span></div><label>خروجی جست‌وجو <select aria-label="اجرای جست‌وجو" value={followLatest?'latest':runId} onChange={event=>{setFollowLatest(event.target.value==='latest');if(event.target.value!=='latest')setRunId(event.target.value);}}><option value="latest">آخرین جست‌وجو — به‌روزرسانی خودکار</option><option value="">همهٔ بانک آگهی‌ها</option>{runs.map(run=><option key={run.id} value={run.id}>{run.topic||'جست‌وجو'} · {run.city} · {new Date(run.created_at).toLocaleString('fa-IR')} · {run.processed}/{run.total}</option>)}</select></label>{selectedRun&&<div className="capture-run-progress" role="status"><div><strong>{runStatus[selectedRun.status]||selectedRun.status}</strong><span>{selectedRun.processed.toLocaleString('fa-IR')} / {selectedRun.total.toLocaleString('fa-IR')} آگهی · {selectedRun.message}</span><a href={selectedRun.search_url} target="_blank" rel="noreferrer">صفحهٔ جست‌وجو <ExternalLink size={13}/></a></div><progress aria-label="پیشرفت استخراج" max={selectedRun.total} value={selectedRun.processed+selectedRun.failed}/></div>}<details className="history-disclosure"><summary>مدیریت و پاک‌سازی تاریخچه</summary><HistoryControls path={localMode?"/api/companion/capture-runs":"/api/capture-runs"} selectedId={selectedRun?.id} selectedStatus={selectedRun?.status} refreshKey={runs.map(run=>`${run.id}:${run.status}`).join(',')} onChanged={refresh} /></details></section>
     <div className="cloud-filters"><input aria-label="جست‌وجو" placeholder="عنوان، موضوع، شهر یا شماره…" value={search} onChange={event => setSearch(event.target.value)} /><select aria-label="منبع" value={source} onChange={event => setSource(event.target.value)}><option value="">همهٔ منابع</option><option value="divar">دیوار</option><option value="sheypoor">شیپور</option></select><select aria-label="وضعیت" value={status} onChange={event => setStatus(event.target.value)}><option value="">همهٔ وضعیت‌ها</option><option value="new">جدید</option><option value="reviewing">در بررسی</option><option value="contacted">تماس‌گرفته</option><option value="done">پایان‌یافته</option></select></div>
-    <label className="phone-only-control"><input type="checkbox" checked={phoneOnly} onChange={event=>setPhoneOnly(event.target.checked)}/> فقط آگهی‌های دارای شمارهٔ ثبت‌شده</label>
+    <div className="cloud-filter-bar">
+      <label className="phone-only-control"><input type="checkbox" checked={phoneOnly} onChange={event=>setPhoneOnly(event.target.checked)}/> فقط آگهی‌های دارای شمارهٔ ثبت‌شده</label>
+      {!localMode && pageAds.length > 0 && <button type="button" className="text-button" onClick={toggleAllPage}>{pageAds.every(a => selectedIds.includes(a.id)) ? 'لغو انتخاب صفحه' : 'انتخاب همهٔ صفحه'}</button>}
+    </div>
+    {!localMode && selectedIds.length > 0 && (
+      <div className="bulk-action-bar panel" role="region" aria-label="عملیات گروهی آگهی‌ها">
+        <span><b>{selectedIds.length.toLocaleString('fa-IR')}</b> آگهی انتخاب شده</span>
+        <div className="bulk-actions-btns">
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => void bulkStatus('reviewing')}>در بررسی</button>
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => void bulkStatus('contacted')}>تماس‌گرفته</button>
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => void bulkStatus('done')}>پایان‌یافته</button>
+          <button type="button" className="ghost-button danger-button" disabled={busy} onClick={() => void bulkDelete()}><Trash2 size={14}/> حذف</button>
+          <button type="button" className="text-button" onClick={() => setSelectedIds([])}>انصراف</button>
+        </div>
+      </div>
+    )}
     <p className="muted">{phoneOnly?'اکسل و CSV فقط شماره‌های ثبت‌شدهٔ همین فیلتر را دارند.':'اکسل و CSV شامل تمام آگهی‌های نمایش‌داده‌شده‌اند؛ خانهٔ شمارهٔ ثبت‌نشده خالی می‌ماند.'}</p>
     {!loading&&ads.length===0&&phoneOnly&&<button className="ghost-button" onClick={()=>setPhoneOnly(false)}>نمایش آگهی‌ها برای ثبت تماس و خروجی کامل</button>}
 {ads.length>30&&<nav className="capture-pagination" aria-label="صفحه‌بندی آگهی‌ها"><button className="ghost-button" disabled={currentPage===1} onClick={()=>setPage(currentPage-1)}>صفحهٔ قبل</button><span>صفحهٔ {currentPage.toLocaleString('fa-IR')} از {pages.toLocaleString('fa-IR')} · خروجی شامل تمام نتایج این فیلتر است</span><button className="ghost-button" disabled={currentPage===pages} onClick={()=>setPage(currentPage+1)}>صفحهٔ بعد</button></nav>}
-{loading ? <div className="cloud-empty">در حال دریافت…</div> : !ads.length ? <div className="cloud-empty">{phoneOnly?'در این جست‌وجو هنوز شمارهٔ تأییدشده‌ای ثبت نشده؛ آگهی بدون شماره سرنخ تماس محسوب نمی‌شود.':'هنوز آگهی‌ای در این جست‌وجو ثبت نشده است.'}</div> : <div className="cloud-list">{pageAds.map(ad => <AdCard key={ad.id} ad={ad} onSave={updateAd} onOpen={localMode?openLocalAd:undefined} onContact={captureLocalContact} />)}</div>}
+{loading ? <div className="cloud-empty">در حال دریافت…</div> : !ads.length ? <div className="cloud-empty">{phoneOnly?'در این جست‌وجو هنوز شمارهٔ تأییدشده‌ای ثبت نشده؛ آگهی بدون شماره سرنخ تماس محسوب نمی‌شود.':'هنوز آگهی‌ای در این جست‌وجو ثبت نشده است.'}</div> : <div className="cloud-list">{pageAds.map(ad => <AdCard key={ad.id} ad={ad} selectable={!localMode} selected={selectedIds.includes(ad.id)} onToggle={()=>toggleSelect(ad.id)} onSave={updateAd} onOpen={localMode?openLocalAd:undefined} onContact={captureLocalContact} />)}</div>}
   </div>;
 }
 
-function AdCard({ ad, onSave, onOpen, onContact }: { ad: Ad; onSave: (ad: Ad, status: Ad['status'], note: string) => Promise<void>;onOpen?:(ad:Ad)=>Promise<void>;onContact?:(ad:Ad,basis:string)=>Promise<void> }) {
+function AdCard({ ad, selectable, selected, onToggle, onSave, onOpen, onContact }: { ad: Ad; selectable?: boolean; selected?: boolean; onToggle?: () => void; onSave: (ad: Ad, status: Ad['status'], note: string) => Promise<void>;onOpen?:(ad:Ad)=>Promise<void>;onContact?:(ad:Ad,basis:string)=>Promise<void> }) {
   const [status, setStatus] = useState<Ad['status']>(ad.status);
   const [note, setNote] = useState(ad.note);
   const [saveBusy,setSaveBusy]=useState(false);
@@ -139,12 +186,20 @@ function AdCard({ ad, onSave, onOpen, onContact }: { ad: Ad; onSave: (ad: Ad, st
   const contact=async(basis:'public-business'|'direct-consent')=>{setContactBusy(true);setContactError('');try{await onContact?.(ad,basis);}catch(error){setContactError(error instanceof Error?error.message:'ثبت شماره ممکن نشد.');}finally{setContactBusy(false);}};
   let attributes:Array<{label:string;value:string}>=[];
   try{const value=JSON.parse((ad as Ad & {attributes?:string}).attributes||'[]');if(Array.isArray(value))attributes=value;}catch{}
-  return <article className="cloud-ad panel">
+  let images: string[] = [];
+  try { const parsed = JSON.parse(ad.images || '[]'); if (Array.isArray(parsed)) images = parsed.filter((x): x is string => typeof x === 'string'); } catch {}
+  const phoneMeta = ad.phone ? iranPhoneAreaInfo(ad.phone) : null;
+
+  return <article className={`cloud-ad panel ${selected ? 'selected-card' : ''}`}>
     {onContact&&<div className="contact-card"><p><Phone size={14}/> ثبت تماس همین آگهی</p><div className="contact-actions"><button className="primary-button" title="نمایش و ثبت شمارهٔ عمومی این کسب‌وکار" disabled={contactBusy} onClick={()=>void contact('public-business')}><Phone size={15}/>{contactBusy?'در حال بررسی همین آگهی…':'تماس عمومیِ کسب‌وکار'}</button><button className="ghost-button" disabled={contactBusy} onClick={()=>void contact('direct-consent')}><CheckCheck size={15}/> رضایت مستقیم دارم</button>{onOpen&&<button className="ghost-button" disabled={contactBusy} onClick={()=>{setContactBusy(true);void onOpen(ad).finally(()=>setContactBusy(false));}}>بازکردن آگهی</button>}</div>{contactError&&<div className="cloud-message cloud-error" role="alert">{contactError}</div>}</div>}
     <div className="cloud-ad-main">
-      <div className="cloud-ad-tags"><span>{ad.source==='divar'?'دیوار':'شیپور'}</span>{ad.city&&<span>{ad.city}</span>}{ad.region&&<span>{ad.region}</span>}{ad.topic&&<span>{ad.topic}</span>}</div>
+      <div className="cloud-ad-tags">
+        {selectable && <input type="checkbox" checked={Boolean(selected)} onChange={onToggle} aria-label={`انتخاب ${ad.title}`} className="card-select-check" />}
+        <span>{ad.source==='divar'?'دیوار':'شیپور'}</span>{ad.city&&<span>{ad.city}</span>}{ad.region&&<span>{ad.region}</span>}{ad.topic&&<span>{ad.topic}</span>}{phoneMeta && <span className="phone-meta-chip">{phoneMeta.label}</span>}
+      </div>
       <h3>{ad.title}</h3>{ad.description?<details className="ad-description"><summary>توضیحات کامل آگهی</summary><p style={{whiteSpace:'pre-wrap'}}>{ad.description}</p></details>:<p>{ad.price||'جزئیات بیشتر در صفحهٔ آگهی'}</p>}
       {attributes.length>0&&<details><summary>مشخصات آگهی ({attributes.length})</summary><dl>{attributes.map(a=><div key={a.label}><dt>{a.label}</dt><dd>{a.value}</dd></div>)}</dl></details>}
+      {images.length>0&&<details><summary><ImageIcon size={13}/> تصاویر آگهی ({images.length})</summary><div className="ad-thumbs">{images.slice(0,8).map((src,i)=><a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt={`${ad.title} ${i+1}`} loading="lazy"/></a>)}</div></details>}
       <div className="cloud-ad-meta">{ad.price&&<span>{ad.price}</span>}<span>{new Date(ad.saved_at).toLocaleDateString('fa-IR')}</span><a href={ad.url} target="_blank" rel="noreferrer">مشاهدهٔ آگهی <ExternalLink size={13}/></a></div>
     </div>
     <div className="cloud-ad-side"><strong dir={ad.phone?'ltr':'rtl'}>{ad.phone||(contactError?'ثبت تماس ناموفق':'فقط جزئیات آگهی ثبت شده')}</strong><small>{ad.phone?`مبنای ثبت: ${ad.contact_basis==='direct-consent'?'رضایت مستقیم':'شمارهٔ عمومی کسب‌وکار'}`:contactError||'صف جزئیات، شمارهٔ تماس دریافت نمی‌کند؛ از دکمهٔ ثبت تماس همین آگهی استفاده کن.'}</small><select aria-label={`وضعیت ${ad.title}`} value={status} disabled={saveBusy} onChange={event=>{draftChanged.current=true;setSaved(false);setStatus(event.target.value as Ad['status']);}}><option value="new">جدید</option><option value="reviewing">در بررسی</option><option value="contacted">تماس‌گرفته</option><option value="done">پایان‌یافته</option></select><textarea aria-label={`یادداشت ${ad.title}`} rows={2} placeholder="یادداشت پیگیری" value={note} disabled={saveBusy} onChange={event=>{draftChanged.current=true;setSaved(false);setNote(event.target.value);}}/><button className="ghost-button" disabled={saveBusy} onClick={()=>void save()}>{saveBusy?'در حال ذخیره…':saved?'ذخیره شد':'ذخیرهٔ وضعیت'}</button>{draftChanged.current&&!saveBusy&&<small className='draft-indicator'>تغییرات ذخیره‌نشده</small>}{saveError&&<p className='cloud-message cloud-error' role='alert'>{saveError}</p>}</div>

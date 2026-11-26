@@ -7,13 +7,14 @@ import { cleanText, detailUrl, parseSource, searchPageContext, searchUrl, source
 import { normalizeIranianPhone } from '../server/extractor.js';
 import { campaignCities, sourceSearchPlan } from '../server/source-catalog.js';
 import { captureCurrentDetail, captureCurrentSearch, captureVisibleContact, requestSelectedContact, visibleContactStatus } from './capture.js';
-import { assertSourceAvailable, cancelDetailJob, resumeDetailJob, startDetailJob, restoreDetailJobs, detailJobProgress, focusDetailJob } from './jobs.js';
+import { assertSourceAvailable, cancelDetailJob, resumeDetailJob, startDetailJob, restoreDetailJobs, detailJobProgress, focusDetailJob, setCompanionMaxBrowserAds } from './jobs.js';
 import { listCaptureRuns, getCaptureRun, updateCaptureRun } from '../shared/capture-data.js';
 import { adsWorkbook } from '../server/excel-export.js';
 import { dataResetStatus, resetData, restoreData } from '../shared/data-reset.js';
 import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts } from '../shared/history.js';
 import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
+import { getConfiguredBrowserInterval, getConfiguredMaxBrowserAds, setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMaxBrowserAds, setConfiguredSourceIntervals } from '../shared/browser-rate-limit.js';
 
 const app = express();
 const port = Number(process.env.COMPANION_PORT ?? 4311);
@@ -42,6 +43,26 @@ app.get('/lead-radar-extension.zip',(_req,res)=>res.download(resolve('src/web/pu
 app.get('/api/state', (_req, res) => {
   const count = (db.prepare('SELECT COUNT(*) AS n FROM saved_ads').get() as { n: number }).n;
   res.json({ sources: sources.map(source => ({ source, open: browserOpen(source) })), count, cities: campaignCities, runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development' });
+});
+app.get('/api/rate-limit', (_req, res) => {
+  res.json({ browserIntervalMs: getConfiguredBrowserInterval(), maxBrowserAds: getConfiguredMaxBrowserAds() });
+});
+app.post('/api/rate-limit', (req, res) => {
+  const body = req.body ?? {};
+  if (body.browserIntervalMs !== undefined) setConfiguredBrowserInterval(Number(body.browserIntervalMs));
+  if (body.maxBrowserAds !== undefined) {
+    setConfiguredMaxBrowserAds(Number(body.maxBrowserAds));
+    setCompanionMaxBrowserAds(Number(body.maxBrowserAds));
+  }
+  if (body.hourlyBrowserLimit !== undefined) setConfiguredHourlyLimit(Number(body.hourlyBrowserLimit));
+  if (body.perSourceLimits && typeof body.perSourceLimits === 'object') {
+    const perSource: Record<string, number | undefined> = {};
+    for (const [k, v] of Object.entries(body.perSourceLimits as Record<string, { intervalMs?: number }>)) {
+      perSource[k] = v?.intervalMs;
+    }
+    setConfiguredSourceIntervals(perSource);
+  }
+  res.json({ ok: true, browserIntervalMs: getConfiguredBrowserInterval(), maxBrowserAds: getConfiguredMaxBrowserAds() });
 });
 app.get('/api/data/status',(_req,res)=>res.json(dataResetStatus(db,'companion')));
 app.get('/api/export-records',(_req,res)=>res.json({ads:db.prepare('SELECT * FROM saved_ads ORDER BY saved_at DESC').all()}));
@@ -73,7 +94,7 @@ app.get('/api/capture-runs',(_req,res)=>res.json(listCaptureRuns(db,'saved_ads')
 app.get('/api/capture-runs/history',(_req,res)=>res.json(historyCounts(db,'saved_ads_runs')));
 app.post('/api/capture-runs/history/delete',(req,res)=>res.json(deleteHistory(db,'saved_ads_runs',req.body??{})));
 app.post('/api/capture-runs/history/restore',(req,res)=>res.json(restoreHistory(db,'saved_ads_runs',req.body??{})));
-app.post('/api/browser/:source/extract',async(req,res)=>res.status(202).json(await startDetailJob(parseSource(req.params.source),Number(req.body.tabIndex),Number(req.body.limit??20))));
+app.post('/api/browser/:source/extract',async(req,res)=>res.status(202).json(await startDetailJob(parseSource(req.params.source),Number(req.body.tabIndex),Number(req.body.limit??getConfiguredMaxBrowserAds()))));
 app.post('/api/capture-runs/:id/resume',(req,res)=>res.json(resumeDetailJob(String(req.params.id))));
 app.post('/api/capture-runs/:id/focus',async(req,res)=>res.json(await focusDetailJob(String(req.params.id))));
 app.post('/api/capture-runs/:id/cancel',(req,res)=>{const id=String(req.params.id);let ok=cancelDetailJob(id);const run=getCaptureRun(db,'saved_ads',id);if(!ok&&run&&['running','paused'].includes(run.status)){updateCaptureRun(db,'saved_ads',id,{status:'cancelled',message:'اجرا متوقف شد'});ok=true;}res.json({ok});});

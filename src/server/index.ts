@@ -5,12 +5,12 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { BuiltInSourceId, Lead, SourceId } from '../shared/types.js';
-import { cancelRun, runNow, startRun } from './crawler.js';
-import { db, createCampaign, createProject, createRun, dashboard, getCampaign, getProject, getRateLimitConfig, getRun, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, saveRateLimitConfig, updateLeadStatus } from './db.js';
+import { cancelRun, getCrawlerTelemetry, runNow, startRun } from './crawler.js';
+import { bulkUpdateLeadsStatus, db, createCampaign, createProject, createRun, dashboard, deleteLeadsByIds, getCampaign, getGooglePlacesApiKey, getProject, getRateLimitConfig, getRun, googlePlacesStatus, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, saveGooglePlacesApiKey, saveRateLimitConfig, updateLeadNote, updateLeadStatus } from './db.js';
 import { validatePublicUrl } from './policy.js';
 import { buildSourceSearchUrl, normalizeCity, normalizeTopic, sourceCatalog, sourceSearchPlan } from './source-catalog.js';
 import { iranCities, provinces } from '../shared/iran-geography.js';
-import { capturedCsv, extensionTokenStatus, importCapturedAds, issueExtensionToken, listCapturedAds, revokeExtensionTokens, saveCapturedBatch, saveCapturedContact, updateCapturedAd, validExtensionToken } from './cloud-capture.js';
+import { bulkUpdateCapturedAds, capturedCsv, deleteCapturedAdsByIds, extensionTokenStatus, importCapturedAds, issueExtensionToken, listCapturedAds, revokeExtensionTokens, saveCapturedBatch, saveCapturedContact, updateCapturedAd, validExtensionToken } from './cloud-capture.js';
 import { createCaptureRun, listCaptureRuns, updateCaptureRun } from '../shared/capture-data.js';
 import { adsWorkbook, type ExportAd } from './excel-export.js';
 import { combineExportAds,companionExportAds } from './combined-export.js';
@@ -21,10 +21,20 @@ import { dataResetStatus, resetData, restoreData } from '../shared/data-reset.js
 import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts, type HistoryTable } from '../shared/history.js';
 import { ensureBusinessContactSchema, enrichBusinessLeads, saveBusinessContact, listBusinessContacts, businessContactExportAds } from './business-intake.js';
+import { searchGooglePlaces } from './google-places.js';
 import { databaseBackup } from './local-backup.js';
 import { filterExportLeads } from './lead-query.js';
 import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
-import { setConfiguredBrowserInterval } from '../shared/browser-rate-limit.js';
+import { setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMaxBrowserAds, setConfiguredSourceIntervals } from '../shared/browser-rate-limit.js';
+
+function applyRuntimeRateLimits(config: ReturnType<typeof getRateLimitConfig>) {
+  setConfiguredBrowserInterval(config.browserIntervalMs);
+  setConfiguredMaxBrowserAds(config.maxBrowserAds);
+  setConfiguredHourlyLimit(config.hourlyBrowserLimit);
+  const perSource: Record<string, number | undefined> = {};
+  for (const [key, val] of Object.entries(config.perSourceLimits ?? {})) perSource[key] = val.intervalMs;
+  setConfiguredSourceIntervals(perSource);
+}
 
 const app = express();
 let stopDesktop=()=>{};
@@ -32,6 +42,7 @@ const port = Number(process.env.PORT ?? 4300);
 const companionBase='http://127.0.0.1:'+Number(process.env.COMPANION_PORT??4311);
 const isVercel = false;
 ensureBusinessContactSchema(db);
+applyRuntimeRateLimits(getRateLimitConfig());
 
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
@@ -127,7 +138,8 @@ app.use('/api/extension', (request, response, next) => {
   if (!validExtensionToken(request.headers.authorization)) return response.status(401).json({ error: 'کلید افزونه معتبر نیست یا منقضی شده است.' });
   next();
 });
-app.get('/api/extension/ping', (_request, response) => response.json({ ok: true }));
+app.get('/api/extension/ping', (_request, response) => response.json({ ok: true, rateLimit: getRateLimitConfig() }));
+app.get('/api/extension/rate-limit', (_request, response) => response.json(getRateLimitConfig()));
 app.get('/api/extension/locations', (_request,response)=>response.json({provinces,cities:iranCities}));
 app.post('/api/extension/search-plan',(request,response)=>{
   try{const body=request.body??{};if(!['divar','sheypoor'].includes(body.source))throw new Error('منبع نامعتبر است.');response.json(sourceSearchPlan(body.source,body.topic,body.city,body.district));}
@@ -173,16 +185,42 @@ app.post('/api/auth/logout', (_request, response) => {
 
 app.get('/api/dashboard', (_request, response) => response.json(dashboard()));
 app.get('/api/settings/rate-limit', (_request, response) => response.json(getRateLimitConfig()));
-app.post('/api/settings/rate-limit', (request, response) => {
+app.post('/api/settings/rate-limit', async (request, response) => {
   try {
     const updated = saveRateLimitConfig(request.body ?? {});
-    setConfiguredBrowserInterval(updated.browserIntervalMs);
+    applyRuntimeRateLimits(updated);
+    void fetch(`${companionBase}/api/rate-limit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(updated),
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
     response.json({ ok: true, config: updated });
   } catch (error) {
     response.status(400).json({ error: error instanceof Error ? error.message : 'تنظیمات نامعتبر است.' });
   }
 });
-app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.6.0'}));
+app.get('/api/rate-limit/telemetry', (_request, response) => {
+  response.json({ config: getRateLimitConfig(), crawler: getCrawlerTelemetry() });
+});
+app.get('/api/settings/google-places', (_request, response) => response.json(googlePlacesStatus()));
+app.post('/api/settings/google-places', (request, response) => {
+  try {
+    response.json(saveGooglePlacesApiKey(String(request.body?.apiKey ?? '')));
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ذخیره کلید ممکن نشد.' });
+  }
+});
+app.post('/api/business-contacts/places-search', async (request, response) => {
+  try {
+    const apiKey = getGooglePlacesApiKey();
+    const result = await searchGooglePlaces(db, apiKey, String(request.body?.query ?? ''), String(request.body?.city ?? ''), Number(request.body?.maxResults ?? 20));
+    response.json(result);
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'جست‌وجو در Google Places انجام نشد.' });
+  }
+});
+app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.7.0'}));
 app.get('/api/business-contacts', (request,response)=>response.json(listBusinessContacts(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')})));
 app.post('/api/business-contacts',(request,response)=>{
   try{const result=saveBusinessContact(db,request.body);response.status(result.duplicate?200:201).json(result);}
@@ -202,7 +240,7 @@ for(const [action,handler] of [['reset',resetData],['restore',restoreData]] as c
 });
 app.use('/api/companion',async(request,response)=>{
   if(isVercel)return response.status(400).json({error:'در نسخهٔ آنلاین از افزونه استفاده کن.'});
-  if(!/^\/(?:state|capture-runs(?:\/history(?:\/(?:delete|restore))?|\/[a-z0-9-]+\/(?:cancel|resume|focus))?|listings(?:\/\d+(?:\/(?:enrich|reveal-contact))?)?|export\.(?:csv|xlsx)|data\/(?:status|reset|restore)|browser\/(?:divar|sheypoor)\/(?:search|navigate|open-ad|login|login-status|tabs|extract|capture-contact))$/.test(request.path))return response.status(404).json({error:'مسیر نامعتبر است.'});
+  if(!/^\/(?:state|rate-limit|capture-runs(?:\/history(?:\/(?:delete|restore))?|\/[a-z0-9-]+\/(?:cancel|resume|focus))?|listings(?:\/\d+(?:\/(?:enrich|reveal-contact))?)?|export\.(?:csv|xlsx)|data\/(?:status|reset|restore)|browser\/(?:divar|sheypoor)\/(?:search|navigate|open-ad|login|login-status|tabs|extract|capture-contact))$/.test(request.path))return response.status(404).json({error:'مسیر نامعتبر است.'});
   try{const target=new URL(companionBase+'/api'+request.url);const result=await fetch(target,{method:request.method,headers:{'content-type':'application/json'},body:['GET','HEAD'].includes(request.method)?undefined:JSON.stringify(request.body??{}),signal:AbortSignal.timeout(60000)});
     response.status(result.status);for(const name of ['content-type','content-disposition']){const value=result.headers.get(name);if(value)response.setHeader(name,value);}response.send(Buffer.from(await result.arrayBuffer()));
   }catch{response.status(503).json({error:'همراه مرورگر فعال نیست. npm run companion را اجرا کن.'});}
@@ -232,6 +270,23 @@ app.patch('/api/captured-ads/:id', async (request, response) => {
     await persistDatabase();
     response.json(result);
   } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'به‌روزرسانی ممکن نشد.' }); }
+});
+app.post('/api/captured-ads/bulk-status', async (request, response) => {
+  try {
+    const ids = Array.isArray(request.body?.ids) ? request.body.ids.map(Number) : [];
+    const changed = bulkUpdateCapturedAds(ids, String(request.body?.status ?? ''));
+    await persistDatabase();
+    response.json({ ok: true, changed });
+  } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'تغییر گروهی ممکن نشد.' }); }
+});
+app.post('/api/captured-ads/bulk-delete', async (request, response) => {
+  try {
+    if (request.body?.confirm !== true) return response.status(400).json({ error: 'تأیید حذف لازم است.' });
+    const ids = Array.isArray(request.body?.ids) ? request.body.ids.map(Number) : [];
+    const changed = deleteCapturedAdsByIds(ids);
+    await persistDatabase();
+    response.json({ ok: true, changed });
+  } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'حذف گروهی ممکن نشد.' }); }
 });
 app.get('/api/captured-ads/export.csv', (request, response) => {
   const ads = listCapturedAds({ source: String(request.query.source ?? ''), status: String(request.query.status ?? ''), search: String(request.query.search ?? ''),runId:String(request.query.runId??''),phoneOnly:exportPhoneOnly(request.query.phoneOnly) });
@@ -379,12 +434,31 @@ for(const [action,handler] of [['clear',clearLeadBank],['restore',restoreLeadBan
 });
 
 app.patch('/api/leads/:id', async (request, response) => {
+  const id = Number(request.params.id);
+  const allowed: Lead['status'][] = ['new', 'qualified', 'contacted', 'excluded'];
+  const status = request.body?.status as Lead['status'] | undefined;
+  const note = typeof request.body?.note === 'string' ? request.body.note : undefined;
+  if (status !== undefined && !allowed.includes(status)) return response.status(400).json({ error: 'وضعیت نامعتبر است.' });
+  if (status === undefined && note === undefined) return response.status(400).json({ error: 'تغییری ارسال نشده است.' });
+  const updated = status !== undefined ? updateLeadStatus(id, status, note) : updateLeadNote(id, note!);
+  if (updated) await persistDatabase();
+  response.status(updated ? 200 : 404).json(updated ? { ok: true } : { error: 'سرنخ پیدا نشد.' });
+});
+app.post('/api/leads/bulk-status', async (request, response) => {
   const allowed: Lead['status'][] = ['new', 'qualified', 'contacted', 'excluded'];
   const status = request.body?.status as Lead['status'];
   if (!allowed.includes(status)) return response.status(400).json({ error: 'وضعیت نامعتبر است.' });
-  const updated = updateLeadStatus(Number(request.params.id), status);
-  if (updated) await persistDatabase();
-  response.status(updated ? 200 : 404).json(updated ? { ok: true } : { error: 'سرنخ پیدا نشد.' });
+  const ids = Array.isArray(request.body?.ids) ? request.body.ids.map(Number) : [];
+  const changed = bulkUpdateLeadsStatus(ids, status);
+  await persistDatabase();
+  response.json({ ok: true, changed });
+});
+app.post('/api/leads/bulk-delete', async (request, response) => {
+  if (request.body?.confirm !== true) return response.status(400).json({ error: 'تأیید حذف لازم است.' });
+  const ids = Array.isArray(request.body?.ids) ? request.body.ids.map(Number) : [];
+  const changed = deleteLeadsByIds(ids);
+  await persistDatabase();
+  response.json({ ok: true, changed });
 });
 
 function csvCell(value: unknown): string {
@@ -414,11 +488,11 @@ app.get('/api/export/all.xlsx',async(request,response)=>{
     if(request.query.includeCompanion==='1'){
       groups.push({origin:'مرورگر محلی',ads:await companionExportAds()});
     }
-    const bytes=await adsWorkbook(combineExportAds(groups),'خروجی کلی تمام بانک‌ها');
+    const bytes=await adsWorkbook(combineExportAds(groups),'خروجی کلی تمام بانک‌ها', { includeSummary: true });
     response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-all.xlsx"');response.send(bytes);
   }catch(error){response.status(503).json({error:error instanceof Error&&/خروجی|بانک|داده/.test(error.message)?error.message:'همراه محلی در دسترس نیست؛ آن را اجرا کن تا خروجی کلی کامل ساخته شود.'});}
 });
-app.get('/api/export.xlsx',async(request,response)=>{const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000})),request.query);response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(leads.map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,website:lead.website||'',address:lead.address||'',contact_source:lead.contactSource||'public-html',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))));});
+app.get('/api/export.xlsx',async(request,response)=>{const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000})),request.query);response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(leads.map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:lead.note||'',saved_at:lead.discoveredAt,website:lead.website||'',address:lead.address||'',rating:lead.rating||'',review_count:lead.reviewCount||0,opening_hours:lead.openingHours||'',coordinates:lead.coordinates||'',email:lead.email||'',social_links:lead.socialLinks||'',contact_source:lead.contactSource||'public-html',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])})), 'بانک سرنخ‌ها', { includeSummary: request.query.summary === '1' }));});
 
 app.get('/api/campaigns/:id/export.csv', (request, response) => {
   const campaign = getCampaign(Number(request.params.id));

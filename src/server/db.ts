@@ -109,6 +109,10 @@ db.exec(`
 
 initializeCaptureData(db, 'captured_ads');
 initializeHistory(db, 'runs');
+const leadColumns = db.prepare('PRAGMA table_info(leads)').all() as unknown as Array<{ name: string }>;
+if (!leadColumns.some((column) => column.name === 'note')) {
+  db.exec("ALTER TABLE leads ADD COLUMN note TEXT NOT NULL DEFAULT '';");
+}
 const projectColumns = db.prepare('PRAGMA table_info(projects)').all() as unknown as Array<{ name: string }>;
 if (!projectColumns.some((column) => column.name === 'campaign_id')) {
   db.exec('ALTER TABLE projects ADD COLUMN campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL;');
@@ -166,6 +170,7 @@ type LeadRow = {
   status: Lead['status'];
   is_business: number;
   discovered_at: string;
+  note?: string;
 };
 
 type RunRow = {
@@ -242,6 +247,7 @@ function mapLead(row: LeadRow): Lead {
     status: row.status,
     isBusiness: Boolean(row.is_business),
     discoveredAt: row.discovered_at,
+    note: row.note ?? '',
   };
 }
 
@@ -397,8 +403,31 @@ export function listLeads(filters: { projectId?: number; campaignId?: number; se
   return (db.prepare(sql).all(...params) as unknown as LeadRow[]).map(mapLead);
 }
 
-export function updateLeadStatus(id: number, status: Lead['status']): boolean {
+export function updateLeadStatus(id: number, status: Lead['status'], note?: string): boolean {
+  if (note !== undefined) {
+    const cleanNote = String(note).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, 2000);
+    return db.prepare('UPDATE leads SET status = ?, note = ? WHERE id = ?').run(status, cleanNote, id).changes > 0;
+  }
   return db.prepare('UPDATE leads SET status = ? WHERE id = ?').run(status, id).changes > 0;
+}
+
+export function updateLeadNote(id: number, note: string): boolean {
+  const cleanNote = String(note).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, 2000);
+  return db.prepare('UPDATE leads SET note = ? WHERE id = ?').run(cleanNote, id).changes > 0;
+}
+
+export function bulkUpdateLeadsStatus(ids: number[], status: Lead['status']): number {
+  const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+  if (!validIds.length) return 0;
+  const placeholders = validIds.map(() => '?').join(',');
+  return Number(db.prepare(`UPDATE leads SET status = ? WHERE id IN (${placeholders})`).run(status, ...validIds).changes);
+}
+
+export function deleteLeadsByIds(ids: number[]): number {
+  const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+  if (!validIds.length) return 0;
+  const placeholders = validIds.map(() => '?').join(',');
+  return Number(db.prepare(`DELETE FROM leads WHERE id IN (${placeholders})`).run(...validIds).changes);
 }
 
 export function dashboard() {
@@ -407,28 +436,64 @@ export function dashboard() {
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   crawlDelayMs: 5_000,
+  crawlJitterMs: 1_500,
   maxConcurrency: 2,
   maxPagesPerJob: 40,
   browserIntervalMs: 10_000,
+  hourlyBrowserLimit: 60,
+  maxBrowserAds: 30,
+  adaptiveBackoff: true,
   maxLoginAttempts: 5,
   lockoutMinutes: 5,
+  perSourceLimits: {},
 };
+
+const KNOWN_RATE_SOURCES = new Set(['divar', 'sheypoor', 'google-maps', 'neshan', 'balad', 'avval', 'iran-tejarat', 'niyazban']);
+
+function sanitizePerSourceLimits(raw: unknown): RateLimitConfig['perSourceLimits'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: NonNullable<RateLimitConfig['perSourceLimits']> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!KNOWN_RATE_SOURCES.has(key) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const item = value as Record<string, unknown>;
+    const entry: { intervalMs?: number; hourlyLimit?: number; maxAds?: number } = {};
+    if (item.intervalMs !== undefined && item.intervalMs !== null && item.intervalMs !== '') {
+      const n = Number(item.intervalMs);
+      if (Number.isFinite(n)) entry.intervalMs = Math.max(1_000, Math.min(60_000, Math.round(n)));
+    }
+    if (item.hourlyLimit !== undefined && item.hourlyLimit !== null && item.hourlyLimit !== '') {
+      const n = Number(item.hourlyLimit);
+      if (Number.isFinite(n)) entry.hourlyLimit = Math.max(5, Math.min(500, Math.round(n)));
+    }
+    if (item.maxAds !== undefined && item.maxAds !== null && item.maxAds !== '') {
+      const n = Number(item.maxAds);
+      if (Number.isFinite(n)) entry.maxAds = Math.max(1, Math.min(100, Math.round(n)));
+    }
+    if (Object.keys(entry).length) result[key] = entry;
+  }
+  return result;
+}
 
 export function getRateLimitConfig(): RateLimitConfig {
   try {
     const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('rate_limits') as { value: string } | undefined;
-    if (!row) return { ...DEFAULT_RATE_LIMITS };
+    if (!row) return { ...DEFAULT_RATE_LIMITS, perSourceLimits: {} };
     const parsed = JSON.parse(row.value) as Partial<RateLimitConfig>;
     return {
       crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(parsed.crawlDelayMs) || DEFAULT_RATE_LIMITS.crawlDelayMs)),
+      crawlJitterMs: Math.max(0, Math.min(15_000, Number(parsed.crawlJitterMs ?? DEFAULT_RATE_LIMITS.crawlJitterMs))),
       maxConcurrency: Math.max(1, Math.min(8, Number(parsed.maxConcurrency) || DEFAULT_RATE_LIMITS.maxConcurrency)),
-      maxPagesPerJob: Math.max(5, Math.min(100, Number(parsed.maxPagesPerJob) || DEFAULT_RATE_LIMITS.maxPagesPerJob)),
+      maxPagesPerJob: Math.max(5, Math.min(200, Number(parsed.maxPagesPerJob) || DEFAULT_RATE_LIMITS.maxPagesPerJob)),
       browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(parsed.browserIntervalMs) || DEFAULT_RATE_LIMITS.browserIntervalMs)),
+      hourlyBrowserLimit: Math.max(5, Math.min(500, Number(parsed.hourlyBrowserLimit) || DEFAULT_RATE_LIMITS.hourlyBrowserLimit)),
+      maxBrowserAds: Math.max(1, Math.min(100, Number(parsed.maxBrowserAds) || DEFAULT_RATE_LIMITS.maxBrowserAds)),
+      adaptiveBackoff: parsed.adaptiveBackoff === undefined ? DEFAULT_RATE_LIMITS.adaptiveBackoff : Boolean(parsed.adaptiveBackoff),
       maxLoginAttempts: Math.max(3, Math.min(20, Number(parsed.maxLoginAttempts) || DEFAULT_RATE_LIMITS.maxLoginAttempts)),
       lockoutMinutes: Math.max(1, Math.min(30, Number(parsed.lockoutMinutes) || DEFAULT_RATE_LIMITS.lockoutMinutes)),
+      perSourceLimits: sanitizePerSourceLimits(parsed.perSourceLimits),
     };
   } catch {
-    return { ...DEFAULT_RATE_LIMITS };
+    return { ...DEFAULT_RATE_LIMITS, perSourceLimits: {} };
   }
 }
 
@@ -436,13 +501,46 @@ export function saveRateLimitConfig(updates: Partial<RateLimitConfig>): RateLimi
   const current = getRateLimitConfig();
   const merged: RateLimitConfig = {
     crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(updates.crawlDelayMs ?? current.crawlDelayMs))),
+    crawlJitterMs: Math.max(0, Math.min(15_000, Number(updates.crawlJitterMs ?? current.crawlJitterMs))),
     maxConcurrency: Math.max(1, Math.min(8, Number(updates.maxConcurrency ?? current.maxConcurrency))),
-    maxPagesPerJob: Math.max(5, Math.min(100, Number(updates.maxPagesPerJob ?? current.maxPagesPerJob))),
+    maxPagesPerJob: Math.max(5, Math.min(200, Number(updates.maxPagesPerJob ?? current.maxPagesPerJob))),
     browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(updates.browserIntervalMs ?? current.browserIntervalMs))),
+    hourlyBrowserLimit: Math.max(5, Math.min(500, Number(updates.hourlyBrowserLimit ?? current.hourlyBrowserLimit))),
+    maxBrowserAds: Math.max(1, Math.min(100, Number(updates.maxBrowserAds ?? current.maxBrowserAds))),
+    adaptiveBackoff: updates.adaptiveBackoff === undefined ? current.adaptiveBackoff : Boolean(updates.adaptiveBackoff),
     maxLoginAttempts: Math.max(3, Math.min(20, Number(updates.maxLoginAttempts ?? current.maxLoginAttempts))),
     lockoutMinutes: Math.max(1, Math.min(30, Number(updates.lockoutMinutes ?? current.lockoutMinutes))),
+    perSourceLimits: updates.perSourceLimits !== undefined ? sanitizePerSourceLimits(updates.perSourceLimits) : (current.perSourceLimits ?? {}),
   };
   db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run('rate_limits', JSON.stringify(merged));
   return merged;
+}
+
+export function getGooglePlacesApiKey(): string {
+  try {
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('google_places_api_key') as { value: string } | undefined;
+    return row?.value?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveGooglePlacesApiKey(apiKey: string): { configured: boolean; hint: string } {
+  const clean = String(apiKey ?? '').trim();
+  if (!clean) {
+    db.prepare('DELETE FROM app_settings WHERE key = ?').run('google_places_api_key');
+    return { configured: false, hint: '' };
+  }
+  if (clean.length < 20 || clean.length > 200 || /\s/.test(clean)) {
+    throw new Error('فرمت کلید Google Places API معتبر نیست.');
+  }
+  db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run('google_places_api_key', clean);
+  return { configured: true, hint: `${clean.slice(0, 6)}•••${clean.slice(-4)}` };
+}
+
+export function googlePlacesStatus(): { configured: boolean; hint: string } {
+  const key = getGooglePlacesApiKey();
+  return { configured: Boolean(key), hint: key ? `${key.slice(0, 6)}•••${key.slice(-4)}` : '' };
 }

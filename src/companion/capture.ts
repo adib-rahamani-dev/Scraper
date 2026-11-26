@@ -5,7 +5,7 @@ import { cleanText, detailUrl, type BrowserSource } from './policy.js';
 import { captureExtras } from '../shared/capture-data.js';
 import { db, saveAd, type AdInput } from './store.js';
 import { runSingleContact } from './jobs.js';
-import { BROWSER_INTERVAL_MS } from '../shared/browser-rate-limit.js';
+import { BROWSER_INTERVAL_MS, getConfiguredBrowserInterval } from '../shared/browser-rate-limit.js';
 
 // Read the current parser for each operation, without reopening the user's session.
 const readerScript=()=>readFileSync(resolve('extension/page-reader.js'),'utf8');
@@ -36,9 +36,10 @@ export async function revealSelectedContact(source:BrowserSource,page:Page,basis
 export async function requestSelectedContact(source:BrowserSource,basis:string,expectedUrl:string,resolvePage:()=>Promise<Page>){
   if(!detailUrl(source,expectedUrl)||!['direct-consent','public-business'].includes(basis))throw new Error('آگهی یا مبنای مجاز ثبت نامعتبر است.');
   return runSingleContact(source,async()=>{
+    const intervalMs = getConfiguredBrowserInterval?.(source) ?? BROWSER_INTERVAL_MS;
     const next=Number((db.prepare('SELECT next_at FROM browser_rate_limits WHERE source=?').get(source) as {next_at:number}|undefined)?.next_at??0);
     if(next>Date.now())throw new Error(`برای رعایت ریت‌لیمیت، ${Math.ceil((next-Date.now())/1000)} ثانیه دیگر تلاش کن.`);
-    db.prepare('INSERT INTO browser_rate_limits(source,next_at) VALUES (?,?) ON CONFLICT(source) DO UPDATE SET next_at=excluded.next_at').run(source,Date.now()+BROWSER_INTERVAL_MS);
+    db.prepare('INSERT INTO browser_rate_limits(source,next_at) VALUES (?,?) ON CONFLICT(source) DO UPDATE SET next_at=excluded.next_at').run(source,Date.now()+intervalMs);
     const page=await resolvePage();await page.bringToFront();return revealSelectedContact(source,page,basis,expectedUrl);
   });
 }

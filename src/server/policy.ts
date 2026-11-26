@@ -48,7 +48,7 @@ export function isSafeCrawlPath(url: URL): boolean {
 }
 
 /** Validates one selected official place page. It never follows a short URL. */
-export function canonicalBusinessUrl(source: MapSourceId, value: string): string {
+export function canonicalBusinessUrl(source: MapSourceId | 'avval', value: string): string {
   const url = validatePublicUrl(value);
   if (url.protocol !== 'https:') throw new Error('لینک مکان باید HTTPS و مربوط به سایت رسمی باشد.');
   const host = url.hostname.toLowerCase().replace(/^www\./, '');
@@ -58,6 +58,11 @@ export function canonicalBusinessUrl(source: MapSourceId, value: string): string
   } else if (source === 'neshan') {
     if (host !== 'neshan.org' || !/^\/maps\/places\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname)) throw new Error('لینک باید صفحهٔ یک مکان در نشان باشد، نه صفحهٔ جستجو.');
     url.hostname = 'neshan.org'; url.search = '';
+  } else if (source === 'avval') {
+    if (host !== 'avval.ir' || !url.pathname || url.pathname === '/' || /^\/search(?:\/|$)/i.test(url.pathname)) {
+      throw new Error('لینک باید صفحهٔ یک کسب‌وکار مشخص در کتاب اول باشد، نه صفحهٔ جستجو.');
+    }
+    url.hostname = 'avval.ir'; url.search = '';
   } else if (source === 'google-maps') {
     if (!['google.com', 'maps.google.com'].includes(host)) throw new Error('لینک باید صفحهٔ رسمی Google Maps باشد. لینک کوتاه را ابتدا در مرورگر باز کن.');
     const isPlace = /^\/maps\/place\/[^/]+/.test(url.pathname);
