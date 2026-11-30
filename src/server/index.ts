@@ -2,9 +2,11 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { BuiltInSourceId, Lead, SourceId } from '../shared/types.js';
+import { attachExtensionWebSocket, getBridgeSnapshot, isBridgeActionAllowed, sendBridgeCommand } from './extension-bridge.js';
 import { cancelRun, getCrawlerTelemetry, runNow, startRun } from './crawler.js';
 import { bulkUpdateLeadsStatus, db, createCampaign, createProject, createRun, dashboard, deleteLeadsByIds, getCampaign, getGooglePlacesApiKey, getProject, getRateLimitConfig, getRun, googlePlacesStatus, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, saveGooglePlacesApiKey, saveRateLimitConfig, updateLeadNote, updateLeadStatus } from './db.js';
 import { validatePublicUrl } from './policy.js';
@@ -171,6 +173,19 @@ app.post('/api/extension/contact', async (request, response) => {
     response.json({ id: result.id, phone: result.phone, saved: true });
   } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'ثبت شماره ممکن نشد.' }); }
 });
+app.post('/api/extension/focus-desktop', (_request, response) => {
+  const signalPath = process.env.LEAD_RADAR_FOCUS_SIGNAL;
+  const controlToken = process.env.LEAD_RADAR_CONTROL_TOKEN;
+  if (!signalPath || !controlToken) {
+    return response.json({ focused: false });
+  }
+  try {
+    writeFileSync(signalPath, controlToken, 'utf8');
+    return response.json({ focused: true });
+  } catch {
+    return response.json({ focused: false });
+  }
+});
 
 app.use('/api', (request, response, next) => {
   if (isVercel && !authConfigured) return response.status(503).json({ error: 'ورود مدیریتی هنوز تنظیم نشده است.' });
@@ -220,7 +235,50 @@ app.post('/api/business-contacts/places-search', async (request, response) => {
     response.status(400).json({ error: error instanceof Error ? error.message : 'جست‌وجو در Google Places انجام نشد.' });
   }
 });
-app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.7.0'}));
+app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.8.0',desktopWindow:Boolean(process.env.LEAD_RADAR_FOCUS_SIGNAL)}));
+app.get('/api/bridge/status', (_request, response) => response.json(getBridgeSnapshot()));
+app.post('/api/bridge/command', async (request, response) => {
+  const action = String(request.body?.action ?? '');
+  const payload = (request.body?.payload && typeof request.body.payload === 'object' && !Array.isArray(request.body.payload))
+    ? request.body.payload as Record<string, unknown>
+    : {};
+  if (!isBridgeActionAllowed(action)) {
+    return response.status(400).json({ error: 'فرمان نامعتبر است.' });
+  }
+  try {
+    const result = await sendBridgeCommand(action, payload);
+    return response.json({ result });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'ارتباط با مرورگر Chrome برقرار نشد.';
+    return response.status(message.includes('متصل نیست') ? 503 : 400).json({ error: message });
+  }
+});
+app.post('/api/desktop/open-chrome', (request, response) => {
+  const target = String(request.body?.url ?? '').trim();
+  const allowedTargets = new Set([
+    'chrome://extensions/',
+    'https://divar.ir/',
+    'https://www.sheypoor.com/',
+    'https://www.google.com/maps',
+    'https://neshan.org/maps',
+    'https://balad.ir/',
+    'https://avval.ir/',
+  ]);
+  if (!allowedTargets.has(target)) {
+    return response.status(400).json({ error: 'آدرس انتخاب‌شده مجاز نیست.' });
+  }
+  const chromeBinary = process.env.LEAD_RADAR_CHROME_PATH;
+  if (process.platform === 'win32') {
+    const cmd = chromeBinary && existsSync(chromeBinary) ? chromeBinary : 'chrome.exe';
+    execFile(cmd, [target], { windowsHide: true }, (err) => {
+      if (err) {
+        execFile('cmd.exe', ['/c', 'start', '', target], { windowsHide: true }, () => {});
+      }
+    });
+    return response.json({ opened: true, url: target });
+  }
+  return response.status(400).json({ error: 'بازکردن مستقیم Chrome فقط در نسخهٔ ویندوز فعال است.' });
+});
 app.get('/api/business-contacts', (request,response)=>response.json(listBusinessContacts(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')})));
 app.post('/api/business-contacts',(request,response)=>{
   try{const result=saveBusinessContact(db,request.body);response.status(result.duplicate?200:201).json(result);}
@@ -513,6 +571,7 @@ app.use((error: Error, _request: express.Request, response: express.Response, _n
 
 if (!isVercel) {
   const server = app.listen(port, '127.0.0.1', () => console.log(`Lead Radar API: http://127.0.0.1:${port}`));
+  attachExtensionWebSocket(server);
   stopDesktop=()=>server.close(()=>{db.close();process.exit(0);});
   server.ref();
 }

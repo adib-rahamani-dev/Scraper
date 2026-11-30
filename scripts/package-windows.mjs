@@ -48,9 +48,23 @@ else {
   writeFileSync(join(app,'runtime/NODE-LICENSE.txt'),license);
 }
 writeFileSync(join(app,'BUILD.json'),JSON.stringify({version,extensionVersion:version,buildId,nodeVersion:process.version,platform:'windows-x64',builtAt:new Date().toISOString(),storage:'local-only'},null,2));
+const wv2Cache=join(root,'artifacts/windows/cache/webview2');mkdirSync(wv2Cache,{recursive:true});
+const wv2Nupkg=join(wv2Cache,'Microsoft.Web.WebView2.nupkg');
+if(!existsSync(wv2Nupkg)){
+  console.log('Downloading Microsoft.Web.WebView2 runtime bindings...');
+  const res=await fetch('https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40',{signal:AbortSignal.timeout(30000)});
+  if(!res.ok)throw Error('Could not download Microsoft.Web.WebView2 NuGet package.');
+  writeFileSync(wv2Nupkg,Buffer.from(await res.arrayBuffer()));
+}
+const wv2Extract=join(wv2Cache,'extracted');
+if(!existsSync(join(wv2Extract,'Microsoft.Web.WebView2.WinForms.dll'))||!existsSync(join(wv2Extract,'WebView2Loader.dll'))){
+  mkdirSync(wv2Extract,{recursive:true});
+  execFileSync('powershell.exe',['-NoProfile','-Command',`Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[System.IO.Compression.ZipFile]::OpenRead('${wv2Nupkg.replace(/'/g,"''")}'); try { foreach($e in $z.Entries){ if($e.FullName -in @('lib/net462/Microsoft.Web.WebView2.Core.dll','lib/net462/Microsoft.Web.WebView2.WinForms.dll','runtimes/win-x64/native/WebView2Loader.dll')){ [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,'${wv2Extract.replace(/'/g,"''")}\\'+[System.IO.Path]::GetFileName($e.FullName),$true) } } } finally { $z.Dispose() }`],{stdio:'inherit'});
+}
+for(const dll of ['Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll'])copy(join(wv2Extract,dll),join(app,dll));
 const info=join(output,'AssemblyInfo.cs');writeFileSync(info,`using System.Reflection;\n[assembly:AssemblyVersion("${version}.0")]\n[assembly:AssemblyFileVersion("${version}.0")]\n[assembly:AssemblyProduct("Lead Radar Local")]\n[assembly:AssemblyInformationalVersion("${buildId}")]\n`);
 const flags=['/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:Microsoft.CSharp.dll','/reference:System.Web.Extensions.dll'];
-execFileSync(csc,[...flags,`/out:${join(app,'LeadRadar.exe')}`,join(root,'scripts/windows/Launcher.cs'),info],{stdio:'inherit'});
+execFileSync(csc,[...flags,`/reference:${join(app,'Microsoft.Web.WebView2.Core.dll')}`,`/reference:${join(app,'Microsoft.Web.WebView2.WinForms.dll')}`,`/out:${join(app,'LeadRadar.exe')}`,join(root,'scripts/windows/Launcher.cs'),info],{stdio:'inherit'});
 for(const source of ['NativeHost','ExtractUpdate','FetchUpdate'])execFileSync(csc,['/nologo','/target:exe','/platform:x64','/optimize+','/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',`/out:${join(app,source+'.exe')}`,join(root,'scripts/windows',source+'.cs')],{stdio:'inherit'});
 const payload=join(output,'payload.zip');
 execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(root,'scripts/windows/Build-Payload.ps1'),'-AppPath',app,'-ZipPath',payload],{stdio:'inherit'});

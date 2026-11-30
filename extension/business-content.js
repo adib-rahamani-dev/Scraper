@@ -7,10 +7,12 @@
   const refreshLimits=async()=>{
     try{
       if(!chrome.storage?.local)return;
-      const stored=await chrome.storage.local.get('rateLimitConfig');
+      const s=reader.source();
+      const paceKey=s?`business-auto-next-${s}`:'';
+      const stored=await chrome.storage.local.get(paceKey?['rateLimitConfig',paceKey]:['rateLimitConfig']);
       const cfg=stored?.rateLimitConfig;
+      if(paceKey&&Number(stored?.[paceKey])>nextAt)nextAt=Number(stored[paceKey]);
       if(cfg&&typeof cfg==='object'){
-        const s=reader.source();
         const per=s?cfg.perSourceLimits?.[s]:null;
         configuredInterval=Math.max(1000,Math.min(60000,Number(per?.intervalMs??cfg.browserIntervalMs)||30000));
         configuredHourlyLimit=Math.max(5,Math.min(500,Number(per?.hourlyLimit??cfg.hourlyBrowserLimit)||20));
@@ -36,8 +38,8 @@
   const host=document.createElement('div');host.id='lead-radar-business-extension';host.style.cssText='position:fixed!important;left:18px!important;bottom:18px!important;z-index:2147483647!important;direction:rtl!important';
   const root=host.attachShadow({mode:'closed'});
   root.innerHTML=`<style>
-  *{box-sizing:border-box}.box{width:min(308px,calc(100vw - 36px));background:rgba(15,22,35,0.96);backdrop-filter:blur(12px);color:#f8fafc;border:1px solid rgba(129,140,248,0.28);border-radius:18px;box-shadow:0 16px 44px rgba(0,0,0,0.55);padding:16px;font:12px/1.8 Tahoma,Arial;direction:rtl}.top{display:flex;justify-content:space-between;align-items:center;color:#a5b4fc;font-weight:bold;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.08)}p{color:#94a3b8;margin:8px 0;font-size:11px}button{width:100%;min-height:42px;border:0;border-radius:10px;background:linear-gradient(135deg,#818cf8,#6366f1);color:#fff;font:bold 12px Tahoma;padding:10px;cursor:pointer;transition:filter .15s}button:hover:not(:disabled){filter:brightness(1.08)}button:disabled{opacity:.5;cursor:not-allowed}.small{width:30px;min-height:30px;background:rgba(255,255,255,0.06);color:#cbd5e1;padding:0;border-radius:8px}.secondary{margin-top:8px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.1);color:#e2e8f0}.scan-btn{margin-top:8px;background:rgba(52,211,153,0.14);border:1px solid rgba(52,211,153,0.35);color:#6ee7b7}.auto{display:flex;gap:9px;align-items:center;min-height:42px;padding:6px 0;margin-top:6px;cursor:pointer;font-size:11px;color:#e2e8f0}.auto input{accent-color:#818cf8;width:17px;height:17px}.hint{font-size:10px;margin:0 0 8px;color:#94a3b8}.status{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e1;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;margin-top:8px}.status:empty{display:none}.error{color:#fda4af}button:focus-visible,input:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}div[hidden],button[hidden]{display:none!important}
-  </style><div class="box"><div class="top">◉ رادار لید ${chrome.runtime.getManifest().version}<button class="small" id="min" aria-label="جمع‌کردن رادار">−</button></div><div id="body"><p>استخراج دقیق کسب‌وکارهای نقشه و اصناف</p><button id="capture">ثبت تماس این کسب‌وکار</button><label class="auto"><input type="checkbox" id="auto"/>ثبت خودکار مکان انتخاب‌شده</label><p id="hint" class="hint">فقط همین برگه · شمارهٔ نمایان · کنترل ریت‌لیمیت فعال</p><button id="scan-list" class="scan-btn" hidden>🔍 اسکن و ثبت لیست نتایج باز</button><button id="stop-list" class="secondary" hidden>توقف ثبت لیست</button><button id="dashboard" class="secondary">پنل محلی و اکسل</button><p id="status" class="status" role="status" aria-live="polite"></p></div></div>`;
+  *{box-sizing:border-box}.box{width:min(314px,calc(100vw - 36px));background:linear-gradient(165deg,rgba(15,23,42,0.97),rgba(9,13,22,0.98));backdrop-filter:blur(18px);color:#f8fafc;border:1px solid rgba(129,140,248,0.32);border-radius:18px;box-shadow:0 20px 50px rgba(0,0,0,0.62),0 0 0 1px rgba(255,255,255,0.04) inset;padding:15px;font:12px/1.8 Tahoma,Arial;direction:rtl}.top{display:flex;justify-content:space-between;align-items:center;color:#c7d2fe;font-weight:700;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.08)}p{color:#94a3b8;margin:8px 0;font-size:11px}button{width:100%;min-height:40px;border:0;border-radius:11px;background:linear-gradient(135deg,#818cf8,#6366f1);color:#fff;font:700 12px Tahoma;padding:9px 12px;cursor:pointer;transition:transform .12s,filter .15s;box-shadow:0 6px 18px rgba(99,102,241,0.28)}button:hover:not(:disabled){filter:brightness(1.09);transform:translateY(-1px)}button:disabled{opacity:.5;cursor:not-allowed;transform:none}.small{width:28px;min-height:28px;background:rgba(255,255,255,0.08);color:#cbd5e1;padding:0;border-radius:8px;box-shadow:none}.secondary{margin-top:8px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#e2e8f0;box-shadow:none}.secondary:hover:not(:disabled){background:rgba(255,255,255,0.1)}.scan-btn{margin-top:8px;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.38);color:#6ee7b7;box-shadow:none}.auto{display:flex;gap:9px;align-items:center;min-height:40px;padding:4px 0;margin-top:6px;cursor:pointer;font-size:11px;color:#e2e8f0}.auto input{accent-color:#818cf8;width:16px;height:16px}.hint{font-size:10px;margin:0 0 8px;color:#94a3b8}.status{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e1;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;margin-top:8px}.status:empty{display:none}.error{color:#fda4af}button:focus-visible,input:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}div[hidden],button[hidden]{display:none!important}
+  </style><div class="box"><div class="top">◉ رادار لید · ${chrome.runtime.getManifest().version}<button class="small" id="min" aria-label="جمع‌کردن رادار">−</button></div><div id="body"><p>استخراج دقیق کسب‌وکارهای نقشه و اصناف</p><button id="capture">ثبت تماس این کسب‌وکار</button><label class="auto"><input type="checkbox" id="auto"/>ثبت خودکار مکان انتخاب‌شده</label><p id="hint" class="hint">فقط همین برگه · شمارهٔ نمایان · کنترل ریت‌لیمیت فعال</p><button id="scan-list" class="scan-btn" hidden>🔍 اسکن و ثبت لیست نتایج باز</button><button id="stop-list" class="secondary" hidden>توقف ثبت لیست</button><button id="dashboard" class="secondary">بازکردن اپ رادار</button><p id="status" class="status" role="status" aria-live="polite"></p></div></div>`;
   document.body.append(host);const find=id=>root.querySelector('#'+id);
   find('min').onclick=()=>{find('body').hidden=!find('body').hidden;find('min').textContent=find('body').hidden?'+':'−';};
   find('dashboard').onclick=()=>send('dashboard').catch(error=>{find('status').textContent=error.message;});
@@ -75,14 +77,27 @@
     finally{working=false;find('capture').disabled=false;}
   };
   find('stop-list').onclick=()=>{listRunning=false;updateListButton();status('ثبت مرحله‌ای لیست متوقف شد.');};
+  const scrollFeedBeforeScan=async()=>{
+    const feed=document.querySelector('div[role="feed"]');
+    if(!feed)return;
+    status('در حال بارگذاری بیشتر نتایج نقشه…');
+    let prevHeight=0;
+    for(let i=0;i<5;i++){
+      feed.scrollTop=feed.scrollHeight;
+      await new Promise(r=>setTimeout(r,850));
+      if(feed.scrollHeight===prevHeight)break;
+      prevHeight=feed.scrollHeight;
+    }
+  };
   find('scan-list').onclick=async()=>{
     if(listRunning||working)return;
     await refreshLimits();
+    await scrollFeedBeforeScan();
     let scanned;
     try{scanned=reader.scanSearchResults(50);}catch(err){status(err.message,true);return;}
     if(!scanned.items.length){status('کارت کسب‌وکاری در فهرست فعلی پیدا نشد؛ ابتدا نتایج نقشه را اسکرول/باز کن.',true);return;}
     listRunning=true;updateListButton();
-    let ok=0,skipped=0,idx=0;
+    let ok=0,skipped=0,idx=0,stoppedByLimit=false;
     for(const item of scanned.items){
       if(!listRunning)break;
       idx++;
@@ -94,7 +109,7 @@
       const waitDeadline=Date.now()+10000;
       let loaded=null;
       while(Date.now()<waitDeadline&&listRunning){
-        if(reader.blocked()){listRunning=false;status('کپچا دیده شد؛ استخراج لیست متوقف شد.',true);void send('site-challenge').catch(()=>{});break;}
+        if(reader.blocked()){listRunning=false;stoppedByLimit=true;status('کپچا دیده شد؛ استخراج لیست متوقف شد.',true);void send('site-challenge').catch(()=>{});break;}
         try{const p=reader.read();if(p.url===item.url){loaded=p;break;}}catch{}
         await new Promise(r=>setTimeout(r,350));
       }
@@ -110,12 +125,16 @@
         const res=await send('business-contact',{payload:loaded,automatic:true});
         if(res?.saved){saved.add(loaded.url);ok++;nextAt=Date.now()+configuredInterval;}
       }catch(err){
-        if(/AUTO_COOLDOWN|HOURLY_LIMIT|کپچا/i.test(err.message)){listRunning=false;status(err.message,true);break;}
+        if(/AUTO_COOLDOWN|HOURLY_LIMIT|کپچا/i.test(err.message)){listRunning=false;stoppedByLimit=true;status(err.message,true);break;}
         skipped++;
       }
     }
     listRunning=false;updateListButton();
-    if(ok>0)status(`✅ پایان استخراج لیست: ${ok} کسب‌وکار ثبت شد (${skipped} ردشده/بدون شماره).`);
+    if(!stoppedByLimit){
+      status(ok>0
+        ?`✅ پایان اسکن لیست: ${ok} کسب‌وکار ثبت شد (${skipped} ردشده/بدون شماره).`
+        :`پایان بررسی ${scanned.items.length} نتیجه؛ شمارهٔ عمومیِ قابل ثبتِ جدیدی پیدا نشد (${skipped} ردشده).`);
+    }
   };
   find('auto').onchange=()=>{
     if(!find('auto').checked){stopAuto();try{chrome.storage?.local?.set({autoSaveMap:false});}catch{}status('ثبت خودکار خاموش است.');return;}
@@ -136,8 +155,8 @@
     }
   }catch{}
   updateListButton();
-  setInterval(updateListButton,1500);
-  window.addEventListener('pagehide',()=>{stopAuto();listRunning=false;});
+  const listUiTimer=setInterval(updateListButton,1500);
+  window.addEventListener('pagehide',()=>{stopAuto();listRunning=false;clearInterval(listUiTimer);});
   find('capture').onclick=async()=>{
     if(working)return;working=true;find('capture').disabled=true;find('status').classList.remove('error');find('status').textContent='در حال ثبت در بانک محلی…';
     try{const result=await capture({confirmed:true,expectedUrl:reader.canonical()});find('status').textContent=result.duplicate?'تماس موجود به‌روز شد؛ تکراری اضافه نشد.':'نام، تماس عمومی و نشانی در بانک محلی ثبت شد.';find('capture').textContent='✅ ثبت شد';}

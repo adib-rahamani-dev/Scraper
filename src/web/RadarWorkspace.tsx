@@ -14,6 +14,15 @@ import LocationFilters from './LocationFilters';
 import {resolveIranLocation} from '../shared/iran-geography';
 
 const QUICK_TOPICS = ['کابینت و دکوراسیون', 'تجهیزات پزشکی', 'لوازم التحریر', 'کلینیک زیبایی', 'تعمیرگاه خودرو', 'لوازم خانگی', 'طراحی سایت'];
+const RECENT_KEY = 'lead_radar_recent_searches';
+type SavedSearch = { topic: string; city: string; cityLabel: string; source: string };
+function loadSavedSearches(): SavedSearch[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+  } catch { return []; }
+}
 
 type Runtime={local:boolean};
 type Run=PausedCaptureRun;
@@ -32,6 +41,14 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   const [limit,setLimit]=useState(20);const [phone,setPhone]=useState('');
   const [rateLimit,setRateLimit]=useState<RateLimitConfig|null>(null);
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');
+  const [recentSearches, setRecentSearches] = useState<SavedSearch[]>(() => loadSavedSearches());
+  const saveRecentSearch = (entry: SavedSearch) => {
+    try {
+      const next = [entry, ...recentSearches.filter(r => !(r.topic === entry.topic && r.source === entry.source && r.city === entry.city))].slice(0, 6);
+      setRecentSearches(next);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    } catch { /* ignore */ }
+  };
   const [activeTool,setActiveTool]=useState<'settings'|'login'|'extension'|'sources'|'cleanup'|'help'|null>(null);
   const toolDialog=useRef<HTMLDialogElement|HTMLDivElement>(null);
   useEffect(()=>{if(!activeTool)return;const previous=document.activeElement as HTMLElement|null;toolDialog.current?.querySelector<HTMLButtonElement>('button')?.focus();const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setActiveTool(null);if(event.key==='Tab'){const items=Array.from(toolDialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex="0"]')||[]).filter(item=>item.getClientRects().length);const first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}};document.addEventListener('keydown',escape);return()=>{document.removeEventListener('keydown',escape);previous?.focus();};},[activeTool]);
@@ -81,7 +98,7 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
           if(alive)setSearchError(matches?state.searchError||'':'');
           if(alive){setConnected(matches);setInstalledVersion(state.version||'');setLastSync(new Date().toLocaleTimeString('fa-IR'));setRuns(matches&&state.job?[state.job]:[]);setContactAlert(matches&&state.lastContactAlert?.kind!=='queue'&&state.lastContactAlert&&!(state.job?.status==='paused'&&state.job.source===state.lastContactAlert.source)?state.lastContactAlert:null);setProgress(!matches?state.configurationNotice||'افزونه به این پنل متصل نیست؛ اتصال را در پایین صفحه تنظیم کن.':state.job?.message||'آمادهٔ جست‌وجو در Chrome فعلی');}
         }
-      }catch{if(alive){setConnected(false);setProgress(runtime.local?'همراه محلی در دسترس نیست.':'این صفحه را در همان Chrome دارای افزونه باز کن؛ مرورگر جدا خودکار باز نمی‌شود.');}}
+      }catch{if(alive){setConnected(false);const isDesktop=typeof window!=='undefined'&&window.__LEAD_RADAR_DESKTOP__===true;setProgress(runtime.local?'همراه محلی در دسترس نیست.':isDesktop?'در انتظار اتصال زندهٔ افزونهٔ Chrome به اپ ویندوز؛ Chrome دارای افزونه را باز کن.':'این صفحه را در همان Chrome دارای افزونه باز کن؛ مرورگر جدا خودکار باز نمی‌شود.');}}
     };
     void refresh();const timer=window.setInterval(()=>void refresh(),5000);
     return()=>{alive=false;window.clearInterval(timer);};
@@ -101,6 +118,7 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
     setVersion(v=>v+1);
   };
   const launch=async()=>{
+    if (topic.trim().length >= 2) saveRecentSearch({ topic: topic.trim(), city, cityLabel, source });
     const tasks:Array<{label:string;run:()=>Promise<void>}>=[];
     if(source!=='public')for(const site of source==='all'?['divar','sheypoor']:[source])tasks.push({label:catalog.find(item=>item.id===site)?.label||site,run:()=>startSite(site)});
     const usePublic=source==='public'||includePublic;setPublicVisible(usePublic);
@@ -146,10 +164,11 @@ export default function RadarWorkspace({onPublicSearch,onChanged,publicLeads,cam
   return <div className="radar-workspace icon-workspace">
     <section className="radar-hero search-studio">
       <header className="studio-heading"><div><span className="studio-logo"><Radar size={25}/></span><div className="studio-title"><span>رادار لید · فضای کار محلی</span><h1>چی پیدا کنیم؟</h1></div></div><div className="studio-badges"><span className="rate-chip" title="ریت‌لیمیت فعال"><Gauge size={13}/> فاصله {intervalLabel} · {quotaLabel}</span><span className={`connection-chip ${connected?'connected':''}`} title={connected&&lastSync?`آخرین اتصال ${lastSync}`:progress}><i/>{connected?'متصل':'اتصال لازم'}</span></div></header>
-      {!connected&&runtime&&!runtime.local&&<div className="studio-connection-help" role="status"><Puzzle size={18}/><span>جست‌وجوی مرورگر به افزونهٔ متصل نیاز دارد.</span><button type="button" className="ghost-button" onClick={()=>setActiveTool('extension')}>راهنمای اتصال</button></div>}
+      {!connected&&runtime&&!runtime.local&&<div className="studio-connection-help" role="status"><Puzzle size={18}/><span>{typeof window!=='undefined'&&window.__LEAD_RADAR_DESKTOP__?'افزونهٔ Chrome هنوز به اپ ویندوز متصل نشده است.':'جست‌وجوی مرورگر به افزونهٔ متصل نیاز دارد.'}</span><button type="button" className="ghost-button" onClick={()=>setActiveTool('extension')}>راهنمای اتصال</button>{typeof window!=='undefined'&&window.__LEAD_RADAR_DESKTOP__&&<button type="button" className="ghost-button" onClick={()=>{void fetch('/api/desktop/open-chrome',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:'chrome://extensions/'})}).catch(()=>{});}}>بازکردن Chrome</button>}</div>}
       <form className="studio-search" onSubmit={event=>{event.preventDefault();void perform(launch);}}>
         <div className="studio-query"><Search size={22}/><input aria-label="موضوع" value={topic} onChange={event=>setTopic(event.target.value)} required minLength={2} placeholder="مثلاً کیف مدرسه…" autoComplete="off"/><button type="submit" className="primary-button" disabled={busy||!runtime}><Play size={18}/>{busy?'شروع…':'جست‌وجو'}</button></div>
         <div className="quick-topic-chips" aria-label="پیشنهاد موضوع">{QUICK_TOPICS.map(item=><button key={item} type="button" className="quick-chip" onClick={()=>setTopic(item)}><Sparkles size={12}/> {item}</button>)}</div>
+        {recentSearches.length>0&&<div className="recent-searches-strip" aria-label="جست‌وجوهای اخیر"><span>اخیر:</span>{recentSearches.map((r,idx)=><button key={`${r.topic}-${r.source}-${idx}`} type="button" className="recent-search-pill" onClick={()=>{setTopic(r.topic);setCity(r.city||'iran');setSource(r.source||'divar');setUrl('');}}>{r.topic} <small>{r.cityLabel} · {sourceOptions.find(s=>s.id===r.source)?.label||r.source}</small></button>)}</div>}
         <div className="studio-search-options"><LocationFilters city={city} onCityChange={value=>{setCity(value);setUrl('');}} district={district} onDistrictChange={value=>{setDistrict(value);setUrl('');}} allowDistrict={source==='divar'||source==='all'} disabled={busy}/></div>
         <div className="source-picker" role="group" aria-label="منبع جست‌وجو">{sourceOptions.map(({id,label,Icon})=><button type="button" key={id} aria-pressed={source===id} onClick={()=>{setSource(id);setUrl('');}} disabled={busy}><Icon size={21}/><span>{label}</span><small>{sourceCapabilities[id]?.badge}</small>{source===id&&<CircleCheck size={13} className="source-selected"/>}</button>)}</div>
         <div className="source-capability" role="note"><span className="capability-icon">{mapSource?<MapPin size={20}/>:source==='public'?<Globe2 size={20}/>:<Activity size={20}/>}</span><div><strong>{capability.title}</strong><p>{capability.detail}</p></div><span className="capability-badge">{capability.badge}</span></div>

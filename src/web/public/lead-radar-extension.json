@@ -1,6 +1,6 @@
 {
-  "version": "3.7.0",
-  "build": "83f8231198bb02e37315af91791acb2fd7eb8bc6f5c5f58dc87549bd266ad871",
-  "sha256": "80031a63d3a012a0905cd60f0cb5d27aab39b699acdc13c0adfcc5ce58a01469",
-  "bytes": 57166
+  "version": "3.8.0",
+  "build": "bb800fe98994a7e96125ec84270a0b5f091ec173bf745fe94d8ce5b7f7a73a88",
+  "sha256": "ce129349f19c6840d95145d4dd53f56b28743418b749ccd694bd6a36539e12f8",
+  "bytes": 60004
 }

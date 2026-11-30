@@ -28,14 +28,14 @@ class Setup : Form {
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Setup());
   }
   Setup(){
-    Text="نصب رادار · نسخهٔ محلی";Width=540;Height=425;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;RightToLeft=RightToLeft.Yes;RightToLeftLayout=true;Font=new System.Drawing.Font("Tahoma",10);BackColor=System.Drawing.Color.White;
-    var heading=new Label{Text="رادار، روی همین کامپیوتر",AutoSize=false,Left=25,Top=25,Width=435,Height=35,Font=new System.Drawing.Font("Tahoma",15,System.Drawing.FontStyle.Bold)};
-    var description=new Label{Text="نصب خودکار در حال شروع است؛ هیچ دستور یا نصب Node لازم نیست.\nپنل و سرویس‌ها با میان‌بر رادار اجرا می‌شوند.",Left=25,Top=70,Width=470,Height=65};
-    desktop.Text="میان‌بر روی دسکتاپ";desktop.Checked=true;desktop.SetBounds(25,145,435,28);
-    launch.Text="پس از نصب، پنل باز شود";launch.Checked=true;launch.SetBounds(25,177,435,28);
-    extension.Text="راهنمای کوتاه نصب اول افزونه نمایش داده شود";extension.Checked=true;extension.SetBounds(25,209,470,28);
-    status.Text="نصب برای کاربر فعلی؛ بدون دسترسی مدیر.";status.SetBounds(25,251,435,30);
-    progress.SetBounds(25,287,435,12);install.Text="نصب و آماده‌سازی";install.SetBounds(285,314,175,38);install.Click+=async(s,e)=>await Install();
+    Text="نصب رادار لید · میزکار ویندوز";Width=540;Height=435;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;RightToLeft=RightToLeft.Yes;RightToLeftLayout=true;Font=new System.Drawing.Font("Tahoma",10);BackColor=System.Drawing.Color.FromArgb(15,23,42);ForeColor=System.Drawing.Color.FromArgb(248,250,252);
+    var heading=new Label{Text="رادار لید · اپ ویندوزی متصل به مرورگر",AutoSize=false,Left=25,Top=25,Width=475,Height=36,Font=new System.Drawing.Font("Tahoma",14,System.Drawing.FontStyle.Bold),ForeColor=System.Drawing.Color.FromArgb(165,180,252)};
+    var description=new Label{Text="نصب خودکار در حال شروع است؛ بدون نیاز به Node یا ترمینال.\nبرنامه با پنجرهٔ اختصاصی ویندوز اجرا می‌شود و به Chrome متصل می‌گردد.",Left=25,Top=70,Width=475,Height=62,ForeColor=System.Drawing.Color.FromArgb(203,213,225)};
+    desktop.Text="میان‌بر روی دسکتاپ";desktop.Checked=true;desktop.SetBounds(25,145,435,28);desktop.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
+    launch.Text="پس از نصب، پنجرهٔ برنامه باز شود";launch.Checked=true;launch.SetBounds(25,177,435,28);launch.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
+    extension.Text="راهنمای کوتاه اتصال اول افزونهٔ Chrome نمایش داده شود";extension.Checked=true;extension.SetBounds(25,209,470,28);extension.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
+    status.Text="نصب برای کاربر فعلی؛ بدون دسترسی مدیر.";status.SetBounds(25,251,435,30);status.ForeColor=System.Drawing.Color.FromArgb(148,163,184);
+    progress.SetBounds(25,287,470,12);install.Text="نصب و آماده‌سازی";install.SetBounds(300,316,195,40);install.BackColor=System.Drawing.Color.FromArgb(99,102,241);install.ForeColor=System.Drawing.Color.White;install.FlatStyle=FlatStyle.Flat;install.FlatAppearance.BorderSize=0;install.Click+=async(s,e)=>await Install();
     Controls.AddRange(new Control[]{heading,description,desktop,launch,extension,status,progress,install});FormClosing+=(s,e)=>{if(working)e.Cancel=true;};
     Shown+=async(s,e)=>await Install();
   }
@@ -93,12 +93,12 @@ class Setup : Form {
     Controls.Clear();Height=510;Text="رادار نصب شد · فقط یک‌بار اتصال افزونه";
     var title=new Label{Text="رادار آماده است",Left=25,Top=24,Width=470,Height=36,Font=new System.Drawing.Font("Tahoma",16,System.Drawing.FontStyle.Bold),ForeColor=System.Drawing.Color.FromArgb(105,80,218)};
     var text=new Label{Text="پنل و سرویس‌ها خودکار اجرا می‌شوند. فقط نصب اول افزونه در Chrome\nبه تأیید شما نیاز دارد؛ بعداً فقط روی میان‌بر رادار دابل‌کلیک کنید.",Left=25,Top=70,Width=470,Height=56};
-    var step1=new Button{Text="۱. بازکردن صفحهٔ افزونه‌های Chrome",Left=25,Top=137,Width=470,Height=40};step1.Click+=(s,e)=>OpenChrome("chrome://extensions/");
-    var step2=new Label{Text="۲. Developer mode را روشن کنید و Load unpacked را بزنید.\nمسیر زیر را کپی و در پنجرهٔ انتخاب پوشه وارد کنید؛ Select Folder را بزنید.",Left=25,Top=192,Width=470,Height=58};
-    var path=new TextBox{Text=Path.Combine(root,"extension"),ReadOnly=true,Left=25,Top=257,Width=360,Height=32,RightToLeft=RightToLeft.No};
-    var copy=new Button{Text="کپی مسیر",Left=395,Top=254,Width=100,Height=34};copy.Click+=(s,e)=>{try{Clipboard.SetText(path.Text);copy.Text="کپی شد";}catch{path.Focus();path.SelectAll();}};
-    var note=new Label{Text="اگر رادار قبلاً نصب بوده، همان افزونه را Reload کنید.\nکد یا کلید اتصال لازم نیست؛ مرحلهٔ بعد اتصال را خودش انجام می‌دهد.",Left=25,Top=307,Width=470,Height=53};
-    var connect=new Button{Text="۳. نصب کردم؛ اتصال خودکار به پنل",Left=25,Top=371,Width=470,Height=43,BackColor=System.Drawing.Color.FromArgb(107,85,232),ForeColor=System.Drawing.Color.White,FlatStyle=FlatStyle.Flat};
+    var step1=new Button{Text="۱. بازکردن صفحهٔ افزونه‌های Chrome",Left=25,Top=137,Width=470,Height=40,BackColor=System.Drawing.Color.FromArgb(30,41,59),ForeColor=System.Drawing.Color.White,FlatStyle=FlatStyle.Flat};step1.Click+=(s,e)=>OpenChrome("chrome://extensions/");
+    var step2=new Label{Text="۲. Developer mode را روشن کنید و Load unpacked را بزنید.\nمسیر زیر را کپی و در پنجرهٔ انتخاب پوشه وارد کنید؛ Select Folder را بزنید.",Left=25,Top=192,Width=470,Height=58,ForeColor=System.Drawing.Color.FromArgb(203,213,225)};
+    var path=new TextBox{Text=Path.Combine(root,"extension"),ReadOnly=true,Left=25,Top=257,Width=360,Height=32,RightToLeft=RightToLeft.No,BackColor=System.Drawing.Color.FromArgb(15,23,42),ForeColor=System.Drawing.Color.FromArgb(226,232,240)};
+    var copy=new Button{Text="کپی مسیر",Left=395,Top=254,Width=100,Height=34,BackColor=System.Drawing.Color.FromArgb(30,41,59),ForeColor=System.Drawing.Color.White,FlatStyle=FlatStyle.Flat};copy.Click+=(s,e)=>{try{Clipboard.SetText(path.Text);copy.Text="کپی شد";}catch{path.Focus();path.SelectAll();}};
+    var note=new Label{Text="اگر رادار قبلاً نصب بوده، همان افزونه را Reload کنید.\nکد یا کلید اتصال لازم نیست؛ مرحلهٔ بعد اتصال را خودش انجام می‌دهد.",Left=25,Top=307,Width=470,Height=53,ForeColor=System.Drawing.Color.FromArgb(148,163,184)};
+    var connect=new Button{Text="۳. نصب کردم؛ اتصال خودکار به اپ ویندوز",Left=25,Top=371,Width=470,Height=43,BackColor=System.Drawing.Color.FromArgb(99,102,241),ForeColor=System.Drawing.Color.White,FlatStyle=FlatStyle.Flat};
     connect.Click+=async(s,e)=>{
       connect.Enabled=false;connect.Text="در حال آماده‌سازی پنل…";
       try{
@@ -113,7 +113,7 @@ class Setup : Form {
         OpenChrome("http://127.0.0.1:4300/?setup=connect");Close();
       }catch(Exception error){MessageBox.Show(error.Message,"اتصال کامل نشد");connect.Enabled=true;connect.Text="۳. نصب کردم؛ اتصال خودکار به پنل";}
     };
-    var later=new Button{Text="بعداً؛ نصب تمام است",Left=25,Top=425,Width=470,Height=30,FlatStyle=FlatStyle.Flat};later.Click+=(s,e)=>Close();
+    var later=new Button{Text="بعداً؛ نصب تمام است",Left=25,Top=425,Width=470,Height=30,FlatStyle=FlatStyle.Flat,BackColor=System.Drawing.Color.FromArgb(15,23,42),ForeColor=System.Drawing.Color.FromArgb(148,163,184)};later.Click+=(s,e)=>Close();
     Controls.AddRange(new Control[]{title,text,step1,step2,path,copy,note,connect,later});
   }
   void Shortcut(object shell,string path){dynamic shortcut=shell.GetType().InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});shortcut.TargetPath=Path.Combine(root,"LeadRadar.exe");shortcut.WorkingDirectory=root;shortcut.Description="Lead Radar - Local panel";shortcut.Save();}

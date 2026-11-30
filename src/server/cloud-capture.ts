@@ -140,14 +140,16 @@ export function importCapturedAds(value: unknown) {
 }
 
 export function listCapturedAds(filters: { source?: string; status?: string; search?: string; runId?:string;phoneOnly?:boolean } = {}): CapturedAd[] {
-  if(filters.runId) return captureRunAds<CapturedAd>(db,'captured_ads',filters.runId).filter(ad=>(!filters.phoneOnly||Boolean(ad.phone?.trim()))&&(!filters.source||ad.source===filters.source)&&(!filters.status||ad.status===filters.status)&&(!filters.search||`${ad.title} ${ad.topic} ${ad.city} ${ad.region} ${ad.phone??''}`.includes(filters.search)));
+  const norm = (v: string) => v.replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').trim();
+  const normalizedSearch = filters.search ? norm(filters.search) : '';
+  if(filters.runId) return captureRunAds<CapturedAd>(db,'captured_ads',filters.runId).filter(ad=>(!filters.phoneOnly||Boolean(ad.phone?.trim()))&&(!filters.source||ad.source===filters.source)&&(!filters.status||ad.status===filters.status)&&(!normalizedSearch||norm(`${ad.title} ${ad.topic} ${ad.city} ${ad.region} ${ad.phone??''} ${ad.note??''}`).toLowerCase().includes(normalizedSearch.toLowerCase())));
   const where: string[] = [];
   const params: string[] = [];
   if(filters.phoneOnly)where.push("phone IS NOT NULL AND TRIM(phone) <> ''");
   if (filters.source === 'divar' || filters.source === 'sheypoor') { where.push('source = ?'); params.push(filters.source); }
   if (['new', 'reviewing', 'contacted', 'done'].includes(filters.status ?? '')) { where.push('status = ?'); params.push(filters.status!); }
-  if (filters.search) {
-    const pattern = `%${filters.search.replace(/[%_]/g, '').slice(0, 80)}%`;
+  if (normalizedSearch) {
+    const pattern = `%${normalizedSearch.replace(/[%_]/g, '').slice(0, 80)}%`;
     where.push('(title LIKE ? OR topic LIKE ? OR city LIKE ? OR region LIKE ? OR phone LIKE ? OR note LIKE ?)');
     params.push(pattern, pattern, pattern, pattern, pattern, pattern);
   }

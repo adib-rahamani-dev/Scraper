@@ -16,6 +16,7 @@ import DesktopUpdateControl from './DesktopUpdateControl';
 import RateLimitControl from './RateLimitControl';
 import Overview from './Overview';
 import ExtensionSetup from './ExtensionSetup';
+import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
@@ -135,19 +136,41 @@ export default function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<DesktopBridgeStatus | null>(null);
   const loadGeneration = useRef(0);
+  const runsRef = useRef(runs);
+  const leadsLengthRef = useRef(leads.length);
+  const viewRef = useRef(view);
+  runsRef.current = runs;
+  leadsLengthRef.current = leads.length;
+  viewRef.current = view;
+
+  const openChromeUrl = async (targetUrl: string) => {
+    try {
+      const res = await fetch('/api/desktop/open-chrome', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: targetUrl }),
+      });
+      if (!res.ok) window.open(targetUrl, '_blank', 'noreferrer');
+    } catch {
+      window.open(targetUrl, '_blank', 'noreferrer');
+    }
+  };
 
   const loadAll = async (quiet = false) => {
     const generation = ++loadGeneration.current;
     if (!quiet) setLoading(true);
     try {
-      const [d, p, l, r, s, c, rl] = await Promise.all([
+      const [d, p, l, r, s, c, rl, br] = await Promise.all([
         api<DashboardData>('/api/dashboard'), api<Project[]>('/api/projects'), api<Lead[]>('/api/leads?limit=100000'),
         api<Run[]>('/api/runs'), api<SourceCatalogItem[]>('/api/sources'), api<Campaign[]>('/api/campaigns'),
         api<RateLimitConfig>('/api/settings/rate-limit').catch(() => null),
+        getDesktopBridgeStatus(),
       ]);
       if (generation !== loadGeneration.current) return;
       setDashboard(d); setProjects(p); setLeads(l); setRuns(r); setSources(s); setCampaigns(c);
+      if (br) setBridgeStatus(br);
       if (rl && typeof rl === 'object' && !Array.isArray(rl) && typeof rl.browserIntervalMs === 'number' && typeof rl.hourlyBrowserLimit === 'number') setRateLimit(rl);
       setLoadError(''); setRefreshedAt(new Date().toISOString());
     } catch (error) {
@@ -160,15 +183,17 @@ export default function App() {
   const refreshStatus = async () => {
     const generation = ++loadGeneration.current;
     try {
-      const [d, p, r] = await Promise.all([
+      const [d, p, r, br] = await Promise.all([
         api<DashboardData>('/api/dashboard'),
         api<Project[]>('/api/projects'),
         api<Run[]>('/api/runs'),
+        getDesktopBridgeStatus(),
       ]);
       if (generation !== loadGeneration.current) return;
       setDashboard(d); setProjects(p); setRuns(r);
+      if (br) setBridgeStatus(br);
       setLoadError(''); setRefreshedAt(new Date().toISOString());
-      if (d.stats.totalLeads !== leads.length && (view === 'leads' || view === 'analytics')) {
+      if (d.stats.totalLeads !== leadsLengthRef.current && (viewRef.current === 'leads' || viewRef.current === 'analytics')) {
         const l = await api<Lead[]>('/api/leads?limit=100000');
         if (generation === loadGeneration.current) setLeads(l);
       }
@@ -183,11 +208,15 @@ export default function App() {
   useEffect(() => {
     if (authRequired) return;
     const refresh = () => { if (document.visibilityState === 'visible') void refreshStatus(); };
-    const active = runs.some(run => run.status === 'running' || run.status === 'queued');
-    const timer = window.setInterval(refresh, active ? 3000 : 15000);
+    let timerId = 0;
+    const schedule = () => {
+      const active = runsRef.current.some(run => run.status === 'running' || run.status === 'queued');
+      timerId = window.setTimeout(() => { refresh(); schedule(); }, active ? 3000 : 10000);
+    };
+    schedule();
     window.addEventListener('focus', refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [runs, authRequired, view, leads.length]);
+    return () => { window.clearTimeout(timerId); window.removeEventListener('focus', refresh); };
+  }, [authRequired]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3500);
@@ -295,7 +324,21 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <div className="compliance-mini"><Database size={18} /><div><b>نسخهٔ کاملاً محلی ۳.۷</b><span>داده‌ها روی همین دستگاه ذخیره می‌شوند</span></div></div>
+          <div className={`chrome-bridge-card ${bridgeStatus?.connected ? 'connected' : ''}`}>
+            <div className="chrome-bridge-head">
+              <i className="bridge-dot" />
+              <div>
+                <b>{bridgeStatus?.connected ? 'مرورگر Chrome متصل' : 'در انتظار اتصال Chrome'}</b>
+                <span>{bridgeStatus?.connected ? `افزونه v${bridgeStatus.version || '3.8.0'} · پل زنده` : 'Chrome دارای افزونه را باز کن'}</span>
+              </div>
+            </div>
+            <div className="chrome-bridge-links">
+              <a href="https://divar.ir/" onClick={(e) => { e.preventDefault(); void openChromeUrl('https://divar.ir/'); }}>دیوار</a>
+              <a href="https://www.google.com/maps" onClick={(e) => { e.preventDefault(); void openChromeUrl('https://www.google.com/maps'); }}>گوگل‌مپ</a>
+              <a href="chrome://extensions/" onClick={(e) => { e.preventDefault(); void openChromeUrl('chrome://extensions/'); }}>افزونه</a>
+            </div>
+          </div>
+          <div className="compliance-mini"><Database size={18} /><div><b>نسخهٔ دسکتاپ ۳.۸</b><span>میزکار محلی + پل زندهٔ Chrome</span></div></div>
           <button className="help-link" onClick={() => void logout()}><ShieldCheck size={18} /> خروج از پنل</button>
           <button className="help-link" onClick={() => handleNavigate('settings')}><CircleHelp size={18} /> راهنمای شروع سریع</button>
         </div>
@@ -534,7 +577,7 @@ function LeadInspector({ lead, onClose, onSave }: { lead: Lead; onClose: () => v
         {lead.description && <div className="inspector-desc">{lead.description}</div>}
         <div className="inspector-links">
           {lead.phone && <a className="ghost-button" href={`tel:${lead.phone}`}><Phone size={15}/> تماس</a>}
-          {lead.phone?.startsWith('09') && <a className="ghost-button" href={`https://wa.me/98${lead.phone.slice(1)}`} target="_blank" rel="noreferrer">واتساپ <ExternalLink size={13}/></a>}
+          {lead.phone?.startsWith('09') && <a className="ghost-button whatsapp-link" href={`https://wa.me/98${lead.phone.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noreferrer">واتساپ <ExternalLink size={13}/></a>}
           <a className="ghost-button" href={lead.url} target="_blank" rel="noreferrer">صفحه منبع <ExternalLink size={13}/></a>
           {lead.website && <a className="ghost-button" href={lead.website} target="_blank" rel="noreferrer">وب‌سایت <ExternalLink size={13}/></a>}
         </div>
@@ -560,7 +603,7 @@ function LeadsTable({ leads, compact = false, selectedIds = [], onToggleId, onTo
     return <tr key={lead.id} className={selectedIds.includes(lead.id) ? 'row-selected' : ''}>
       {!compact && onToggleId && <td className="check-col"><input type="checkbox" aria-label={`انتخاب ${lead.title}`} checked={selectedIds.includes(lead.id)} onChange={() => onToggleId(lead.id)} /></td>}
       <td data-label="عنوان"><div className="lead-title"><div>{lead.title.slice(0, 1)}</div><span><b title={lead.title}>{lead.title}</b><small>{lead.category || 'دسته ثبت نشده'}{lead.isBusiness && ' · کسب‌وکار'}{lead.rating ? ` · ★ ${lead.rating}` : ''}</small>{!compact && lead.address && <small className="lead-address" title={lead.address}>{lead.address}</small>}{!compact && lead.note && <small className="lead-note-preview">📝 {lead.note}</small>}</span></div></td>
-      <td data-label="شماره"><div className={`phone-cell ${lead.phone ? 'registered' : 'missing'}`}>{lead.phone ? <><a href={`tel:${lead.phone}`} dir="ltr">{lead.phone}</a><button onClick={() => void copyPhone(lead)} aria-label={`کپی شمارهٔ ${lead.title}`} title={copied === lead.id ? 'کپی شد' : 'کپی شماره'}>{copied === lead.id ? <Check size={16}/> : <Copy size={16}/>}</button>{lead.phone.startsWith('09') && <a href={`https://wa.me/98${lead.phone.slice(1)}`} target="_blank" rel="noreferrer" className="whatsapp-quick-link" title="گفتگو در واتساپ">واتساپ</a>}</> : <span>شماره ثبت نشده</span>}</div>{!compact && <small className="phone-provenance">{area ? `${area.label} · ` : ''}{lead.contactBasis === 'public-business' ? 'تماس عمومی کسب‌وکار' : lead.contactBasis === 'direct-consent' ? 'تماس دارای رضایت' : lead.phone ? 'منتشرشده در منبع عمومی' : 'فقط اطلاعات اولیه'}</small>}</td>
+      <td data-label="شماره"><div className={`phone-cell ${lead.phone ? 'registered' : 'missing'}`}>{lead.phone ? <><a href={`tel:${lead.phone}`} dir="ltr">{lead.phone}</a><button onClick={() => void copyPhone(lead)} aria-label={`کپی شمارهٔ ${lead.title}`} title={copied === lead.id ? 'کپی شد' : 'کپی شماره'}>{copied === lead.id ? <Check size={16}/> : <Copy size={16}/>}</button>{lead.phone.startsWith('09') && <a href={`https://wa.me/98${lead.phone.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noreferrer" className="whatsapp-quick-link" title="گفتگو در واتساپ">واتساپ</a>}</> : <span>شماره ثبت نشده</span>}</div>{!compact && <small className="phone-provenance">{area ? `${area.label} · ` : ''}{lead.contactBasis === 'public-business' ? 'تماس عمومی کسب‌وکار' : lead.contactBasis === 'direct-consent' ? 'تماس دارای رضایت' : lead.phone ? 'منتشرشده در منبع عمومی' : 'فقط اطلاعات اولیه'}</small>}</td>
       <td data-label="شهر"><span className="lead-city">{lead.city || area?.city || 'شهر ثبت نشده'}</span></td><td data-label="منبع"><span className="source-badge">{sourceLabel[lead.source] ?? lead.source}</span>{!compact && <small className="lead-registered-at">{faDate(lead.verifiedAt || lead.discoveredAt)}</small>}</td>
       <td data-label="امتیاز"><div className="score"><span style={{ '--score': `${Math.max(0, Math.min(100, lead.score))}%` } as React.CSSProperties}><i /></span><b>{faNumber(lead.score)}</b></div></td>
       {!compact && <td data-label="پیگیری"><select aria-label={`وضعیت پیگیری ${lead.title}`} className={`status-select ${lead.status}`} value={lead.status} onChange={event => onUpdate?.(lead, event.target.value as Lead['status'])}><option value="new">جدید</option><option value="qualified">باارزش</option><option value="contacted">پیگیری‌شده</option><option value="excluded">کنارگذاشته</option></select></td>}

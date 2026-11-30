@@ -394,9 +394,19 @@ export function listLeads(filters: { projectId?: number; campaignId?: number; se
   if (filters.campaignId) { where.push('project_id IN (SELECT id FROM projects WHERE campaign_id = ?)'); params.push(filters.campaignId); }
   if (filters.status) { where.push('status = ?'); params.push(filters.status); }
   if (filters.search) {
-    where.push('(title LIKE ? OR phone LIKE ? OR city LIKE ?)');
-    const term = `%${filters.search}%`;
-    params.push(term, term, term);
+    const normalized = filters.search
+      .replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+      .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+      .replace(/[يى]/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .replace(/[%_]/g, '')
+      .trim()
+      .slice(0, 80);
+    if (normalized) {
+      where.push('(title LIKE ? OR phone LIKE ? OR city LIKE ? OR category LIKE ? OR note LIKE ?)');
+      const term = `%${normalized}%`;
+      params.push(term, term, term, term, term);
+    }
   }
   const sql = `SELECT * FROM leads ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY discovered_at DESC LIMIT ?`;
   params.push(Math.min(filters.limit ?? 200, 100_000));
