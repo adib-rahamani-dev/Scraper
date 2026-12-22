@@ -7,6 +7,8 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -18,6 +20,8 @@ using Microsoft.Web.WebView2.WinForms;
 class Launcher : ApplicationContext {
   const string MutexName = "Local\\LeadRadarDesktop";
   const string ShowEventName = "Local\\LeadRadarDesktopShow";
+  const string AppLicenseSalt = "LeadRadar::Commercial::HWID::KeyWrap::v1";
+  const string ClockHmacSalt = "LeadRadar::ClockAnchor::v1";
 
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern bool SetDllDirectory(string lpPathName);
@@ -43,7 +47,7 @@ class Launcher : ApplicationContext {
   bool stopping;
   bool diagnostic;
   bool isolatedUpdateTest;
-  bool existingInstanceMode;
+  bool stubMode;
   string app, data;
   string mainUrl = "http://127.0.0.1:4300/";
   int mainPort = 4300, companionPort = 4311;
@@ -56,6 +60,7 @@ class Launcher : ApplicationContext {
   WebView2 webView;
   Panel splashPanel;
   Label splashStatus;
+  Panel activationPanel;
   Icon appIcon;
   bool trayTipShown;
 
@@ -73,6 +78,12 @@ class Launcher : ApplicationContext {
       mainPort = 44300;
       companionPort = 44311;
       mainUrl = "http://127.0.0.1:44300/";
+    }
+
+    if (Debugger.IsAttached && !diagnostic && !isolatedUpdateTest) {
+      MessageBox.Show("اجرای برنامه در حالت دیباگر مجاز نیست.", "رادار · امنیت لایسنس", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+      Environment.Exit(1);
+      return;
     }
 
     bool created;
@@ -93,13 +104,21 @@ class Launcher : ApplicationContext {
     }
 
     try {
-      string selected = File.ReadAllText(Path.Combine(root, "current-app.txt")).Trim();
-      app = Path.GetFullPath(Path.Combine(root, "apps", selected));
-      if (!app.StartsWith(Path.GetFullPath(Path.Combine(root, "apps")) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
-        throw new Exception("Invalid installed application path.");
+      string selected = File.Exists(Path.Combine(root, "current-app.txt"))
+        ? File.ReadAllText(Path.Combine(root, "current-app.txt")).Trim()
+        : "STUB";
+      stubMode = (selected == "STUB");
+      if (stubMode) {
+        app = Path.GetFullPath(root);
+        runtimeId = "stub";
+      } else {
+        app = Path.GetFullPath(Path.Combine(root, "apps", selected));
+        if (!app.StartsWith(Path.GetFullPath(Path.Combine(root, "apps")) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+          throw new Exception("Invalid installed application path.");
+        }
+        runtimeId = File.ReadAllText(Path.Combine(app, "runtime-id.txt")).Trim();
       }
 
-      runtimeId = File.ReadAllText(Path.Combine(app, "runtime-id.txt")).Trim();
       data = (diagnostic || isolatedUpdateTest)
         ? Path.Combine(root, isolatedUpdateTest ? "data" : "self-test-data")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LeadRadar", "data");
@@ -109,6 +128,7 @@ class Launcher : ApplicationContext {
       AppDomain.CurrentDomain.AssemblyResolve += (s, ev) => {
         string simpleName = new AssemblyName(ev.Name).Name;
         string candidate = Path.Combine(app, simpleName + ".dll");
+        if (!File.Exists(candidate)) candidate = Path.Combine(root, simpleName + ".dll");
         return File.Exists(candidate) ? Assembly.LoadFrom(candidate) : null;
       };
 
@@ -142,11 +162,222 @@ class Launcher : ApplicationContext {
 
       if (!diagnostic && !isolatedUpdateTest) {
         CreateDesktopShell();
+        string licErr;
+        if (stubMode || !ValidateStoredLicense(out licErr)) {
+          string msg = stubMode ? "برای دریافت و فعال‌سازی نسخهٔ اصلی، کد لایسنس خود را وارد کنید." : null;
+          ShowActivationGate(msg);
+          return;
+        }
       }
 
       Task.Run(() => Boot());
     } catch (Exception error) {
       Fail(error.Message);
+    }
+  }
+
+  static string ReadReg64(string subKey, string valueName) {
+    try {
+      using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+      using (var key = hklm.OpenSubKey(subKey)) {
+        if (key == null) return "";
+        object val = key.GetValue(valueName);
+        return val == null ? "" : val.ToString().Trim();
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  static string Sha256Hex(string input) {
+    using (var sha = SHA256.Create()) {
+      byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(input));
+      var sb = new StringBuilder(hash.Length * 2);
+      for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+      return sb.ToString();
+    }
+  }
+
+  static void GetMachineHwid(out string hwidHash, out string hwidCode) {
+    string machineGuid = ReadReg64(@"SOFTWARE\Microsoft\Cryptography", "MachineGuid").ToLowerInvariant();
+    string cpuId = ReadReg64(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").ToLowerInvariant();
+    string boardSerial = ReadReg64(@"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct").ToLowerInvariant();
+    string combined = machineGuid + "|" + cpuId + "|" + boardSerial + "|";
+    string seed = combined.Replace("|", "").Length > 0 ? combined : ("fallback|" + Environment.MachineName.ToLowerInvariant());
+    hwidHash = Sha256Hex(AppLicenseSalt + "::" + seed);
+    string upper = hwidHash.Substring(0, 20).ToUpperInvariant();
+    var parts = new List<string>();
+    for (int i = 0; i < upper.Length; i += 4) parts.Add(upper.Substring(i, 4));
+    hwidCode = "LR-" + string.Join("-", parts.ToArray());
+  }
+
+  static byte[] Base64UrlDecode(string input) {
+    string s = input.Replace('-', '+').Replace('_', '/');
+    switch (s.Length % 4) {
+      case 2: s += "=="; break;
+      case 3: s += "="; break;
+    }
+    return Convert.FromBase64String(s);
+  }
+
+  static long ReadClockAnchor(string hwidHash) {
+    string anchorPath = Path.Combine(data_StaticOrCurrent(), ".lr-clock-anchor");
+    if (!File.Exists(anchorPath)) return 0;
+    try {
+      string[] parts = File.ReadAllText(anchorPath).Trim().Split('.');
+      if (parts.Length != 2) return 0;
+      long ts = long.Parse(parts[0]);
+      using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(ClockHmacSalt + "::" + hwidHash))) {
+        byte[] mac = hmac.ComputeHash(Encoding.UTF8.GetBytes(parts[0]));
+        var sb = new StringBuilder();
+        for (int i = 0; i < mac.Length; i++) sb.Append(mac[i].ToString("x2"));
+        if (sb.ToString() != parts[1]) return 0;
+      }
+      return ts;
+    } catch { return 0; }
+  }
+
+  static string cachedDataDir;
+  static string data_StaticOrCurrent() { return cachedDataDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LeadRadar", "data"); }
+
+  static void WriteClockAnchor(long tsMs, string hwidHash) {
+    string anchorPath = Path.Combine(data_StaticOrCurrent(), ".lr-clock-anchor");
+    long existing = ReadClockAnchor(hwidHash);
+    if (tsMs <= existing) return;
+    string tsText = tsMs.ToString();
+    using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(ClockHmacSalt + "::" + hwidHash))) {
+      byte[] mac = hmac.ComputeHash(Encoding.UTF8.GetBytes(tsText));
+      var sb = new StringBuilder();
+      for (int i = 0; i < mac.Length; i++) sb.Append(mac[i].ToString("x2"));
+      File.WriteAllText(anchorPath, tsText + "." + sb.ToString());
+    }
+  }
+
+  string LoadLicensePublicXml() {
+    string[] candidates = new string[] {
+      Path.Combine(app, "license-public.json"),
+      Path.Combine(root, "license-public.json")
+    };
+    foreach (string candidate in candidates) {
+      if (!File.Exists(candidate)) continue;
+      var obj = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(candidate));
+      if (obj != null && obj.ContainsKey("licensePublicXml")) {
+        return obj["licensePublicXml"] as string;
+      }
+    }
+    return null;
+  }
+
+  bool ValidateLicenseToken(string token, out string errorMessage) {
+    errorMessage = "";
+    cachedDataDir = data;
+    if (string.IsNullOrWhiteSpace(token)) { errorMessage = "کد لایسنس وارد نشده است."; return false; }
+    string[] parts = token.Trim().Split('.');
+    if (parts.Length != 3 || parts[0] != "LR1") { errorMessage = "فرمت کد لایسنس معتبر نیست."; return false; }
+
+    string xml = LoadLicensePublicXml();
+    if (string.IsNullOrEmpty(xml)) { errorMessage = "فایل کلید عمومی لایسنس یافت نشد."; return false; }
+
+    try {
+      byte[] sig = Base64UrlDecode(parts[2]);
+      byte[] signedData = Encoding.UTF8.GetBytes("LR1." + parts[1]);
+      using (var rsa = new RSACryptoServiceProvider()) {
+        rsa.FromXmlString(xml);
+        if (!rsa.VerifyData(signedData, CryptoConfig.MapNameToOID("SHA256"), sig)) {
+          errorMessage = "امضای دیجیتال لایسنس نامعتبر یا جعلی است.";
+          return false;
+        }
+      }
+    } catch {
+      errorMessage = "خطا در بررسی امضای لایسنس.";
+      return false;
+    }
+
+    Dictionary<string, object> payload;
+    try {
+      string json = Encoding.UTF8.GetString(Base64UrlDecode(parts[1]));
+      payload = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+    } catch {
+      errorMessage = "ساختار داده لایسنس نامعتبر است.";
+      return false;
+    }
+
+    string hwidHash, hwidCode;
+    GetMachineHwid(out hwidHash, out hwidCode);
+    string tokenHwid = payload.ContainsKey("hwidHash") ? (payload["hwidHash"] as string ?? "").ToLowerInvariant() : "";
+    if (tokenHwid != hwidHash) {
+      errorMessage = "این لایسنس متعلق به سخت‌افزار دیگری است.";
+      return false;
+    }
+
+    string lid = payload.ContainsKey("lid") ? (payload["lid"] as string ?? "") : "";
+    string lidHash = Sha256Hex(lid);
+    string revPath = Path.Combine(data, "revoked-licenses.json");
+    if (File.Exists(revPath)) {
+      try {
+        var revObj = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(revPath));
+        var list = revObj != null && revObj.ContainsKey("revokedIds") ? revObj["revokedIds"] as System.Collections.ArrayList : null;
+        if (list != null) {
+          foreach (object item in list) {
+            string s = item == null ? "" : item.ToString();
+            if (s == lid || s == lidHash) {
+              errorMessage = "این لایسنس ابطال شده است.";
+              return false;
+            }
+          }
+        }
+      } catch { }
+    }
+
+    DateTime nowUtc = DateTime.UtcNow;
+    long nowMs = (long)(nowUtc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+    long highWater = ReadClockAnchor(hwidHash);
+    if (highWater > 0 && nowMs + 6L * 3600L * 1000L < highWater) {
+      errorMessage = "تغییر ساعت سیستم شناسایی شد. تاریخ ویندوز را اصلاح کنید.";
+      return false;
+    }
+
+    if (payload.ContainsKey("expiresAt") && payload["expiresAt"] != null) {
+      DateTime exp;
+      if (!DateTime.TryParse(payload["expiresAt"].ToString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out exp)) {
+        errorMessage = "تاریخ انقضای لایسنس نامعتبر است.";
+        return false;
+      }
+      if (nowUtc > exp) {
+        errorMessage = "مدت اعتبار لایسنس به پایان رسیده است.";
+        return false;
+      }
+    }
+
+    WriteClockAnchor(nowMs, hwidHash);
+    return true;
+  }
+
+  bool ValidateStoredLicense(out string errorMessage) {
+    string licPath = Path.Combine(data, "license.lic");
+    if (!File.Exists(licPath)) { errorMessage = "کد لایسنس فعال‌سازی نشده است."; return false; }
+    return ValidateLicenseToken(File.ReadAllText(licPath), out errorMessage);
+  }
+
+  void VerifyIntegrityManifest() {
+    if (stubMode || diagnostic || isolatedUpdateTest) return;
+    string manifestPath = Path.Combine(app, "integrity.json");
+    if (!File.Exists(manifestPath)) throw new Exception("فایل یکپارچگی برنامه (integrity.json) یافت نشد؛ لطفاً نسخه رسمی را دوباره نصب کنید.");
+    var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(manifestPath));
+    var files = parsed != null && parsed.ContainsKey("files") ? parsed["files"] as Dictionary<string, object> : null;
+    if (files == null || files.Count == 0) throw new Exception("ساختار فایل یکپارچگی برنامه نامعتبر است.");
+    foreach (var kv in files) {
+      string full = Path.Combine(app, kv.Key.Replace('/', Path.DirectorySeparatorChar));
+      if (!File.Exists(full)) throw new Exception("فایل سیستمی " + kv.Key + " یافت نشد؛ برنامه آسیب دیده است.");
+      using (var sha = SHA256.Create())
+      using (var stream = File.OpenRead(full)) {
+        byte[] hash = sha.ComputeHash(stream);
+        var sb = new StringBuilder(hash.Length * 2);
+        for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+        if (!string.Equals(sb.ToString(), kv.Value.ToString(), StringComparison.OrdinalIgnoreCase)) {
+          throw new Exception("یکپارچگی فایل " + kv.Key + " نقض شده است.");
+        }
+      }
     }
   }
 
@@ -173,18 +404,10 @@ class Launcher : ApplicationContext {
         path.CloseFigure();
         g.FillPath(bgBrush, path);
       }
-      using (var ringPen = new Pen(Color.FromArgb(220, 255, 255, 255), 3f)) {
-        g.DrawEllipse(ringPen, 13, 13, 38, 38);
-      }
-      using (var innerPen = new Pen(Color.FromArgb(170, 255, 255, 255), 2.5f)) {
-        g.DrawEllipse(innerPen, 22, 22, 20, 20);
-      }
-      using (var sweepPen = new Pen(Color.White, 3.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-        g.DrawLine(sweepPen, 32, 32, 46, 18);
-      }
-      using (var dotBrush = new SolidBrush(Color.FromArgb(52, 211, 153))) {
-        g.FillEllipse(dotBrush, 28, 28, 8, 8);
-      }
+      using (var ringPen = new Pen(Color.FromArgb(220, 255, 255, 255), 3f)) g.DrawEllipse(ringPen, 13, 13, 38, 38);
+      using (var innerPen = new Pen(Color.FromArgb(170, 255, 255, 255), 2.5f)) g.DrawEllipse(innerPen, 22, 22, 20, 20);
+      using (var sweepPen = new Pen(Color.White, 3.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(sweepPen, 32, 32, 46, 18);
+      using (var dotBrush = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dotBrush, 28, 28, 8, 8);
       return Icon.FromHandle(bmp.GetHicon());
     }
   }
@@ -204,7 +427,7 @@ class Launcher : ApplicationContext {
     int h = Math.Min(880, Math.Max(660, area.Height - 60));
 
     desktopForm = new Form {
-      Text = "رادار لید · میزکار دسکتاپ",
+      Text = "رادار لید · میزکار هوشمند دسکتاپ",
       Icon = appIcon,
       Width = w,
       Height = h,
@@ -217,6 +440,10 @@ class Launcher : ApplicationContext {
     desktopForm.HandleCreated += (s, e) => ApplyDarkTitleBar(desktopForm.Handle);
     desktopForm.FormClosing += (s, e) => {
       if (!stopping && e.CloseReason == CloseReason.UserClosing) {
+        if (stubMode || activationPanel != null && activationPanel.Visible) {
+          ExitThread();
+          return;
+        }
         e.Cancel = true;
         desktopForm.Hide();
         if (!trayTipShown && tray != null) {
@@ -226,10 +453,7 @@ class Launcher : ApplicationContext {
       }
     };
 
-    splashPanel = new Panel {
-      Dock = DockStyle.Fill,
-      BackColor = Color.FromArgb(9, 13, 22),
-    };
+    splashPanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(9, 13, 22) };
     var titleLbl = new Label {
       Text = "رادار لید · فضای کار ویندوز",
       ForeColor = Color.FromArgb(248, 250, 252),
@@ -240,13 +464,13 @@ class Launcher : ApplicationContext {
       Width = 420,
     };
     splashStatus = new Label {
-      Text = "در حال راه‌اندازی سرویس محلی و موتور نمایش…",
+      Text = "در حال بررسی لایسنس، راه‌اندازی سرویس محلی و موتور نمایش…",
       ForeColor = Color.FromArgb(148, 163, 184),
       Font = new Font("Tahoma", 10f),
       AutoSize = false,
       TextAlign = ContentAlignment.MiddleCenter,
       Height = 32,
-      Width = 420,
+      Width = 480,
     };
     splashPanel.Controls.Add(titleLbl);
     splashPanel.Controls.Add(splashStatus);
@@ -259,22 +483,183 @@ class Launcher : ApplicationContext {
     desktopForm.Show();
   }
 
+  void ShowActivationGate(string initialMessage) {
+    string hwidHash, hwidCode;
+    GetMachineHwid(out hwidHash, out hwidCode);
+    string fullHwidArg = "LRHW-" + hwidHash;
+
+    if (splashPanel != null) splashPanel.Visible = false;
+    activationPanel = new Panel {
+      Dock = DockStyle.Fill,
+      BackColor = Color.FromArgb(9, 13, 22),
+      RightToLeft = RightToLeft.Yes
+    };
+
+    var card = new Panel {
+      Width = 600,
+      Height = 440,
+      BackColor = Color.FromArgb(16, 23, 38),
+      Padding = new Padding(24)
+    };
+
+    var title = new Label {
+      Text = "فعال‌سازی لایسنس تجاری رادار لید",
+      ForeColor = Color.FromArgb(165, 180, 252),
+      Font = new Font("Tahoma", 14.5f, FontStyle.Bold),
+      Left = 28, Top = 24, Width = 544, Height = 34
+    };
+    var subtitle = new Label {
+      Text = stubMode
+        ? "برای جلوگیری از کپی‌برداری، نسخهٔ اصلی روی سرور گیت‌هاب رمزنگاری شده است.\nابتدا کد سخت‌افزاری زیر را برای دریافت لایسنس ارسال و سپس کلید را وارد کنید."
+        : "برای اجرای برنامه، کلید لایسنس معتبر و متصل به این دستگاه را وارد کنید.",
+      ForeColor = Color.FromArgb(203, 213, 225),
+      Left = 28, Top = 64, Width = 544, Height = 44
+    };
+    var hwidLabel = new Label {
+      Text = "کد سخت‌افزاری دستگاه شما (" + hwidCode + "):",
+      ForeColor = Color.FromArgb(148, 163, 184),
+      Left = 28, Top = 118, Width = 544, Height = 24
+    };
+    var hwidBox = new TextBox {
+      Text = fullHwidArg,
+      ReadOnly = true,
+      RightToLeft = RightToLeft.No,
+      BackColor = Color.FromArgb(9, 13, 22),
+      ForeColor = Color.FromArgb(52, 211, 153),
+      BorderStyle = BorderStyle.FixedSingle,
+      Left = 148, Top = 146, Width = 424, Height = 28
+    };
+    var copyBtn = new Button {
+      Text = "کپی HWID",
+      Left = 28, Top = 145, Width = 110, Height = 28,
+      BackColor = Color.FromArgb(30, 41, 59),
+      ForeColor = Color.White,
+      FlatStyle = FlatStyle.Flat
+    };
+    copyBtn.FlatAppearance.BorderSize = 0;
+    copyBtn.Click += (s, e) => {
+      try { Clipboard.SetText(fullHwidArg); copyBtn.Text = "کپی شد!"; } catch { }
+    };
+
+    var keyLabel = new Label {
+      Text = "کد لایسنس (LR1....):",
+      ForeColor = Color.FromArgb(148, 163, 184),
+      Left = 28, Top = 188, Width = 544, Height = 24
+    };
+    var keyBox = new TextBox {
+      Multiline = true,
+      ScrollBars = ScrollBars.Vertical,
+      RightToLeft = RightToLeft.No,
+      BackColor = Color.FromArgb(9, 13, 22),
+      ForeColor = Color.FromArgb(241, 245, 249),
+      BorderStyle = BorderStyle.FixedSingle,
+      Left = 28, Top = 216, Width = 544, Height = 104
+    };
+
+    var statusLabel = new Label {
+      Text = initialMessage ?? "",
+      ForeColor = Color.FromArgb(251, 191, 36),
+      Left = 28, Top = 328, Width = 544, Height = 36
+    };
+
+    var activateBtn = new Button {
+      Text = stubMode ? "تایید لایسنس و دانلود نسخه اصلی از گیت‌هاب" : "تایید لایسنس و ورود به برنامه",
+      Left = 28, Top = 374, Width = 544, Height = 42,
+      BackColor = Color.FromArgb(99, 102, 241),
+      ForeColor = Color.White,
+      Font = new Font("Tahoma", 10f, FontStyle.Bold),
+      FlatStyle = FlatStyle.Flat
+    };
+    activateBtn.FlatAppearance.BorderSize = 0;
+
+    activateBtn.Click += async (s, e) => {
+      string token = keyBox.Text.Trim();
+      string err;
+      if (!ValidateLicenseToken(token, out err)) {
+        statusLabel.ForeColor = Color.FromArgb(251, 113, 133);
+        statusLabel.Text = err;
+        return;
+      }
+
+      Directory.CreateDirectory(data);
+      File.WriteAllText(Path.Combine(data, "license.lic"), token, Encoding.UTF8);
+      activateBtn.Enabled = false;
+      keyBox.ReadOnly = true;
+
+      if (stubMode) {
+        statusLabel.ForeColor = Color.FromArgb(52, 211, 153);
+        statusLabel.Text = "لایسنس تایید شد! در حال دانلود و رمزگشایی نسخهٔ اصلی از GitHub Releases…";
+        try {
+          string output = await Task.Run(() => RunStubBootstrap(token));
+          statusLabel.Text = "نسخهٔ اصلی نصب شد! در حال راه‌اندازی…";
+          string selected = File.ReadAllText(Path.Combine(root, "current-app.txt")).Trim();
+          app = Path.GetFullPath(Path.Combine(root, "apps", selected));
+          runtimeId = File.ReadAllText(Path.Combine(app, "runtime-id.txt")).Trim();
+          stubMode = false;
+          activationPanel.Visible = false;
+          if (splashPanel != null) splashPanel.Visible = true;
+          Task t = Task.Run(() => Boot());
+        } catch (Exception ex) {
+          statusLabel.ForeColor = Color.FromArgb(251, 113, 133);
+          statusLabel.Text = "خطا در دریافت نسخه اصلی: " + ex.Message;
+          activateBtn.Enabled = true;
+          keyBox.ReadOnly = false;
+        }
+      } else {
+        activationPanel.Visible = false;
+        if (splashPanel != null) splashPanel.Visible = true;
+        Task t = Task.Run(() => Boot());
+      }
+    };
+
+    card.Controls.AddRange(new Control[] { title, subtitle, hwidLabel, hwidBox, copyBtn, keyLabel, keyBox, statusLabel, activateBtn });
+    activationPanel.Controls.Add(card);
+    activationPanel.Resize += (s, e) => {
+      card.Location = new Point(Math.Max(12, (activationPanel.Width - card.Width) / 2), Math.Max(12, (activationPanel.Height - card.Height) / 2));
+    };
+    desktopForm.Controls.Add(activationPanel);
+    activationPanel.BringToFront();
+  }
+
+  string RunStubBootstrap(string token) {
+    var start = new ProcessStartInfo(
+      Path.Combine(root, "runtime", "node.exe"),
+      "\"" + Path.Combine(root, "server/src/server/bootstrap-install.js") + "\""
+    ) {
+      WorkingDirectory = root,
+      UseShellExecute = false,
+      CreateNoWindow = true,
+      RedirectStandardInput = true,
+      RedirectStandardOutput = true,
+      RedirectStandardError = true
+    };
+    start.EnvironmentVariables["LEAD_RADAR_INSTALL_ROOT"] = root.TrimEnd('\\');
+    start.EnvironmentVariables["LEAD_RADAR_LICENSE_DIR"] = data;
+    start.EnvironmentVariables["NODE_NO_WARNINGS"] = "1";
+    using (var p = Process.Start(start)) {
+      p.StandardInput.Write(token);
+      p.StandardInput.Close();
+      string stdout = p.StandardOutput.ReadToEnd();
+      string stderr = p.StandardError.ReadToEnd();
+      p.WaitForExit();
+      if (p.ExitCode != 0) throw new Exception(string.IsNullOrWhiteSpace(stderr) ? "کد خطا: " + p.ExitCode : stderr);
+      return stdout;
+    }
+  }
+
   async Task InitWebViewAsync() {
     try {
       string userDataFolder = Path.Combine(data, "webview2-data");
       Directory.CreateDirectory(userDataFolder);
       var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
-      webView = new WebView2 {
-        Dock = DockStyle.Fill,
-        DefaultBackgroundColor = Color.FromArgb(9, 13, 22),
-      };
+      webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(9, 13, 22) };
       desktopForm.Controls.Add(webView);
       await webView.EnsureCoreWebView2Async(env);
 
       var core = webView.CoreWebView2;
       core.Settings.IsStatusBarEnabled = false;
       core.Settings.AreDefaultContextMenusEnabled = true;
-      core.Settings.AreDevToolsEnabled = true;
+      core.Settings.AreDevToolsEnabled = false;
       core.Settings.IsBuiltInErrorPageEnabled = true;
 
       await core.AddScriptToExecuteOnDocumentCreatedAsync("window.__LEAD_RADAR_DESKTOP__ = true;");
@@ -282,20 +667,18 @@ class Launcher : ApplicationContext {
       core.NewWindowRequested += (s, e) => {
         try {
           var target = new Uri(e.Uri);
-          if (target.Host == "127.0.0.1" || target.Host == "localhost") {
-            return;
-          }
+          bool isHttp = target.Scheme == Uri.UriSchemeHttp || target.Scheme == Uri.UriSchemeHttps;
+          if (!isHttp) { e.Handled = true; return; }
+          if ((target.Host == "127.0.0.1" || target.Host == "localhost") && target.Port == mainPort && target.Scheme == Uri.UriSchemeHttp) return;
           e.Handled = true;
-          OpenInChrome(e.Uri, false);
+          OpenInChrome(target.AbsoluteUri, false);
         } catch {
           e.Handled = true;
         }
       };
 
       core.NavigationCompleted += (s, e) => {
-        if (splashPanel != null) {
-          splashPanel.Visible = false;
-        }
+        if (splashPanel != null) splashPanel.Visible = false;
       };
 
       core.Navigate(mainUrl);
@@ -313,25 +696,30 @@ class Launcher : ApplicationContext {
       return;
     }
     if (!desktopForm.Visible) desktopForm.Show();
-    if (desktopForm.WindowState == FormWindowState.Minimized) {
-      ShowWindow(desktopForm.Handle, 9);
-    }
+    if (desktopForm.WindowState == FormWindowState.Minimized) ShowWindow(desktopForm.Handle, 9);
     desktopForm.Activate();
     SetForegroundWindow(desktopForm.Handle);
   }
 
   async Task Boot() {
     try {
+      VerifyIntegrityManifest();
+
+      if (!diagnostic && !isolatedUpdateTest) {
+        string licErr;
+        if (!ValidateStoredLicense(out licErr)) {
+          InvokeUI(() => ShowActivationGate(licErr));
+          return;
+        }
+      }
+
       if (!diagnostic) {
         string health = Health(mainPort, "/api/health");
         string config = Health(mainPort, "/api/runtime");
         if (health != null && health.Contains("\"service\":\"lead-radar\"") && config != null && config.Contains("\"local\":true") && config.Contains("\"cloud\":false")) {
-          existingInstanceMode = true;
           InvokeUI(() => {
             tray.ContextMenuStrip.Items[tray.ContextMenuStrip.Items.Count - 1].Text = "خروج (سرویس موجود حفظ می‌شود)";
-            if (desktopForm != null) {
-              Task t = InitWebViewAsync();
-            }
+            if (desktopForm != null) { Task t = InitWebViewAsync(); }
             tray.ShowBalloonTip(2500, "رادار آماده است", "سرویس محلی از قبل روشن بود و به پنجرهٔ اپ متصل شد.", ToolTipIcon.Info);
           });
           return;
@@ -346,11 +734,15 @@ class Launcher : ApplicationContext {
       await WaitReady(companionPort);
 
       if (!diagnostic) {
-        File.WriteAllText(Path.Combine(root, "desktop-control.json"), new JavaScriptSerializer().Serialize(new {
+        string controlFile = Path.Combine(root, "desktop-control.json");
+        string controlTmp = controlFile + ".tmp";
+        File.WriteAllText(controlTmp, new JavaScriptSerializer().Serialize(new {
           pid = Process.GetCurrentProcess().Id,
           token = controlToken,
           runtimeId = runtimeId
         }));
+        if (File.Exists(controlFile)) File.Delete(controlFile);
+        File.Move(controlTmp, controlFile);
         dispatcher.Invoke(new Action(() => {
           signalTimer = new System.Windows.Forms.Timer { Interval = 300 };
           signalTimer.Tick += (s, e) => {
@@ -372,15 +764,19 @@ class Launcher : ApplicationContext {
       }
 
       if (diagnostic) {
-        string proxy = Health(mainPort, "/api/companion/state");
+        string compHealth = Health(companionPort, "/api/health");
         string config = Health(mainPort, "/api/runtime");
         string html = Health(mainPort, "/");
-        if (proxy == null || !proxy.Contains("\"runtimeId\":\"" + runtimeId + "\"")) throw new Exception("Companion proxy not isolated");
-        if (config == null || !config.Contains("\"cloud\":false") || html == null || !html.Contains("<html")) throw new Exception("Local panel not served");
-        string report = Health(mainPort, "/api/dashboard");
-        if (report == null || !report.Contains("\"insights\"") || !report.Contains("\"Asia/Tehran\"") || !report.Contains("\"recentDays\"")) throw new Exception("Dashboard report unavailable in packaged runtime");
-        File.WriteAllText(Path.Combine(root, "self-test-result.txt"), "PASS: embedded Node served UI, local API, Tehran dashboard reports and isolated companion proxy; no browser opened.");
-        Application.Exit();
+        string licStatus = Health(mainPort, "/api/license/status");
+        if (compHealth == null || !compHealth.Contains("\"runtimeId\":\"" + runtimeId + "\"")) throw new Exception("Companion service not isolated");
+        if (config == null) throw new Exception("Runtime endpoint returned null");
+        if (!config.Contains("\"cloud\":false")) throw new Exception("Runtime config mismatch: " + config);
+        if (html == null || !html.Contains("<html")) throw new Exception("Local panel HTML not served");
+        if (licStatus == null || !licStatus.Contains("\"enforced\":true")) throw new Exception("Packaged license gate not enforced");
+        int dashStatus = HttpStatus(mainPort, "/api/dashboard");
+        if (dashStatus != 402) throw new Exception("Unlicensed dashboard should return 402, got " + dashStatus);
+        File.WriteAllText(Path.Combine(root, "self-test-result.txt"), "PASS: embedded Node served UI, isolated companion, and enforced commercial license gate (402 without key); no browser opened.");
+        ExitThread();
         return;
       }
 
@@ -389,18 +785,30 @@ class Launcher : ApplicationContext {
     } catch (Exception error) {
       if (diagnostic) {
         File.WriteAllText(Path.Combine(root, "self-test-result.txt"), "FAIL: " + error.Message);
-        Application.Exit();
+        ExitThread();
       } else {
         Fail(error.Message);
       }
     }
   }
 
-  string Health(int port, string path) {
+  int HttpStatus(int port, string path) {
     try {
       var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
       request.Timeout = 1200;
-      request.ReadWriteTimeout = 1200;
+      request.Proxy = null;
+      using (var response = (HttpWebResponse)request.GetResponse()) return (int)response.StatusCode;
+    } catch (WebException ex) {
+      var resp = ex.Response as HttpWebResponse;
+      return resp != null ? (int)resp.StatusCode : 0;
+    } catch { return 0; }
+  }
+
+  string Health(int port, string path) {
+    try {
+      var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+      request.Timeout = 4000;
+      request.ReadWriteTimeout = 4000;
       request.Proxy = null;
       using (var response = request.GetResponse())
       using (var reader = new StreamReader(response.GetResponseStream())) {
@@ -413,13 +821,17 @@ class Launcher : ApplicationContext {
 
   static string ChromePath() {
     string chrome = null;
-    using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe")) {
-      if (key != null) chrome = key.GetValue("") as string;
-    }
-    if (chrome == null) {
-      using (var key = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe")) {
+    try {
+      using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe")) {
         if (key != null) chrome = key.GetValue("") as string;
       }
+    } catch { }
+    if (chrome == null) {
+      try {
+        using (var key = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe")) {
+          if (key != null) chrome = key.GetValue("") as string;
+        }
+      } catch { }
     }
     if (chrome != null && File.Exists(chrome)) return chrome;
     foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.LocalApplicationData }) {
@@ -451,6 +863,8 @@ class Launcher : ApplicationContext {
       info.EnvironmentVariables["COMPANION_DATABASE_PATH"] = Path.Combine(data, "companion.db");
       info.EnvironmentVariables["BROWSER_PROFILE_PATH"] = Path.Combine(data, "browser-profiles");
       info.EnvironmentVariables["LEAD_RADAR_RUNTIME_ID"] = runtimeId;
+      info.EnvironmentVariables["LEAD_RADAR_INSTALL_ROOT"] = root.TrimEnd('\\');
+      info.EnvironmentVariables["LEAD_RADAR_LICENSE_DIR"] = data;
       info.EnvironmentVariables["VERCEL"] = "";
       info.EnvironmentVariables["LEAD_RADAR_CONTROL_TOKEN"] = controlToken;
       info.EnvironmentVariables["LEAD_RADAR_UPDATE_SIGNAL"] = diagnostic ? "" : updateSignal;
@@ -460,6 +874,8 @@ class Launcher : ApplicationContext {
       info.EnvironmentVariables.Remove("APP_PASSWORD_SHA256");
       info.EnvironmentVariables.Remove("APP_SESSION_SECRET");
       info.EnvironmentVariables.Remove("BLOB_READ_WRITE_TOKEN");
+      info.EnvironmentVariables.Remove("NODE_OPTIONS");
+      info.EnvironmentVariables.Remove("LEAD_RADAR_REQUIRE_LICENSE");
 
       var process = new Process { StartInfo = info };
       string log = Path.Combine(data, companion ? "companion.log" : "panel.log");
@@ -504,12 +920,18 @@ class Launcher : ApplicationContext {
 
   static void OpenInChrome(string url, bool appMode) {
     try {
+      Uri validated;
+      if (!Uri.TryCreate(url, UriKind.Absolute, out validated) || (validated.Scheme != Uri.UriSchemeHttp && validated.Scheme != Uri.UriSchemeHttps)) {
+        return;
+      }
+      string safeUrl = validated.AbsoluteUri;
+      if (safeUrl.IndexOf('"') >= 0 || safeUrl.IndexOf('\r') >= 0 || safeUrl.IndexOf('\n') >= 0) return;
       string chrome = ChromePath();
       if (chrome != null) {
-        string args = appMode ? ("--app=\"" + url + "\"") : ("\"" + url + "\"");
+        string args = appMode ? ("--app=\"" + safeUrl + "\"") : ("\"" + safeUrl + "\"");
         Process.Start(new ProcessStartInfo(chrome, args) { UseShellExecute = true });
       } else {
-        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        Process.Start(new ProcessStartInfo(safeUrl) { UseShellExecute = true });
       }
     } catch (Exception e) {
       MessageBox.Show("پنل آماده است: " + url + "\n" + e.Message, "رادار", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -524,11 +946,11 @@ class Launcher : ApplicationContext {
     if (stopping) return;
     if (isolatedUpdateTest) {
       File.WriteAllText(Path.Combine(root, "launcher-error.txt"), message);
-      Application.Exit();
+      ExitThread();
       return;
     }
     MessageBox.Show(message, "رادار · خطای اجرا", MessageBoxButtons.OK, MessageBoxIcon.Error);
-    Application.Exit();
+    ExitThread();
   }
 
   void RequestShutdown(int port) {

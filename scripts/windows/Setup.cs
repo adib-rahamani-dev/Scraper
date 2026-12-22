@@ -18,7 +18,7 @@ class Setup : Form {
     if(args.Length==2&&args[0]=="--verify-package"){
       try{string target=Path.GetFullPath(args[1]);Directory.CreateDirectory(target);string build=Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;string app=Path.Combine(target,"apps",build);Directory.CreateDirectory(app);
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){foreach(var entry in zip.Entries){string path=Path.GetFullPath(Path.Combine(app,entry.FullName));if(!path.StartsWith(app+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("Invalid entry");if(entry.FullName.EndsWith("/")){Directory.CreateDirectory(path);continue;}Directory.CreateDirectory(Path.GetDirectoryName(path));using(var input=entry.Open())using(var output=File.Create(path))input.CopyTo(output);}}
-        CopyExtension(app,target);
+        if(Directory.Exists(Path.Combine(app,"extension"))){CopyExtension(app,target);}
         InstallNative(app,target,false);
         File.Copy(Path.Combine(app,"LeadRadar.exe"),Path.Combine(target,"LeadRadar.exe"),true);File.WriteAllText(Path.Combine(target,"current-app.txt"),build);
         using(var process=Process.Start(new ProcessStartInfo(Path.Combine(target,"LeadRadar.exe"),"--self-test"){WorkingDirectory=target,UseShellExecute=false,CreateNoWindow=true})){if(!process.WaitForExit(45000)){process.Kill();throw new Exception("Runtime self-test timeout");}}
@@ -29,10 +29,10 @@ class Setup : Form {
   }
   Setup(){
     Text="نصب رادار لید · میزکار ویندوز";Width=540;Height=435;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;RightToLeft=RightToLeft.Yes;RightToLeftLayout=true;Font=new System.Drawing.Font("Tahoma",10);BackColor=System.Drawing.Color.FromArgb(15,23,42);ForeColor=System.Drawing.Color.FromArgb(248,250,252);
-    var heading=new Label{Text="رادار لید · اپ ویندوزی متصل به مرورگر",AutoSize=false,Left=25,Top=25,Width=475,Height=36,Font=new System.Drawing.Font("Tahoma",14,System.Drawing.FontStyle.Bold),ForeColor=System.Drawing.Color.FromArgb(165,180,252)};
-    var description=new Label{Text="نصب خودکار در حال شروع است؛ بدون نیاز به Node یا ترمینال.\nبرنامه با پنجرهٔ اختصاصی ویندوز اجرا می‌شود و به Chrome متصل می‌گردد.",Left=25,Top=70,Width=475,Height=62,ForeColor=System.Drawing.Color.FromArgb(203,213,225)};
+    var heading=new Label{Text="رادار لید · اپ ویندوزی تجاری متصل به مرورگر",AutoSize=false,Left=25,Top=25,Width=475,Height=36,Font=new System.Drawing.Font("Tahoma",13.5f,System.Drawing.FontStyle.Bold),ForeColor=System.Drawing.Color.FromArgb(165,180,252)};
+    var description=new Label{Text="نصب خودکار در حال شروع است؛ بدون نیاز به Node یا ترمینال.\nپس از فعال‌سازی لایسنس، نسخه اصلی دریافت و با Chrome متصل می‌شود.",Left=25,Top=70,Width=475,Height=62,ForeColor=System.Drawing.Color.FromArgb(203,213,225)};
     desktop.Text="میان‌بر روی دسکتاپ";desktop.Checked=true;desktop.SetBounds(25,145,435,28);desktop.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
-    launch.Text="پس از نصب، پنجرهٔ برنامه باز شود";launch.Checked=true;launch.SetBounds(25,177,435,28);launch.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
+    launch.Text="پس از نصب، پنجرهٔ فعال‌سازی و برنامه باز شود";launch.Checked=true;launch.SetBounds(25,177,435,28);launch.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
     extension.Text="راهنمای کوتاه اتصال اول افزونهٔ Chrome نمایش داده شود";extension.Checked=true;extension.SetBounds(25,209,470,28);extension.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
     status.Text="نصب برای کاربر فعلی؛ بدون دسترسی مدیر.";status.SetBounds(25,251,435,30);status.ForeColor=System.Drawing.Color.FromArgb(148,163,184);
     progress.SetBounds(25,287,470,12);install.Text="نصب و آماده‌سازی";install.SetBounds(300,316,195,40);install.BackColor=System.Drawing.Color.FromArgb(99,102,241);install.ForeColor=System.Drawing.Color.White;install.FlatStyle=FlatStyle.Flat;install.FlatAppearance.BorderSize=0;install.Click+=async(s,e)=>await Install();
@@ -41,6 +41,7 @@ class Setup : Form {
   }
   static void CopyExtension(string app,string targetRoot){
     string source=Path.Combine(app,"extension"),destination=Path.Combine(targetRoot,"extension");
+    if(!Directory.Exists(source))return;
     Directory.CreateDirectory(destination);
     foreach(string file in Directory.GetFiles(source,"*",SearchOption.AllDirectories)){
       string relative=file.Substring(source.Length+1);string target=Path.GetFullPath(Path.Combine(destination,relative));
@@ -48,7 +49,16 @@ class Setup : Form {
       Directory.CreateDirectory(Path.GetDirectoryName(target));File.Copy(file,target,true);
     }
   }
-  bool IsRunning(){try{using(var mutex=Mutex.OpenExisting("Local\\LeadRadarDesktop"))return true;}catch(WaitHandleCannotBeOpenedException){return false;}}
+  static void CopyDirectoryRecursive(string source,string destination){
+    Directory.CreateDirectory(destination);
+    foreach(string file in Directory.GetFiles(source,"*",SearchOption.AllDirectories)){
+      string rel=file.Substring(source.Length+1);
+      string target=Path.GetFullPath(Path.Combine(destination,rel));
+      Directory.CreateDirectory(Path.GetDirectoryName(target));
+      File.Copy(file,target,true);
+    }
+  }
+  bool IsRunning(){try{using(var mutex=Mutex.OpenExisting("Local\\LeadRadarDesktop"))return true;}catch(WaitHandleCannotBeOpenedException){return false;}catch(UnauthorizedAccessException){return true;}}
   static void InstallNative(string app,string target,bool register){
     File.Copy(Path.Combine(app,"NativeHost.exe"),Path.Combine(target,"NativeHost.exe"),true);
     var config=new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(File.ReadAllText(Path.Combine(app,"update-public.json")));
@@ -56,31 +66,67 @@ class Setup : Form {
     File.WriteAllText(manifest,new JavaScriptSerializer().Serialize(new {name="ir.leadradar.updater",description="Lead Radar signed local updater",path=Path.Combine(target,"NativeHost.exe"),type="stdio",allowed_origins=new[]{"chrome-extension://"+config["extensionId"]+"/"}}));
     if(register)using(var key=Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Google\Chrome\NativeMessagingHosts\ir.leadradar.updater")){key.SetValue("",manifest);}
   }
+  static void CleanPreviousAppBinaries(string targetRoot){
+    // Preserve user data/ (SQLite DBs, license, clock anchor, browser sessions) on upgrades and repairs!
+    string[] oldDirs=new[]{"updates","server","runtime"};
+    foreach(string dir in oldDirs){
+      string full=Path.Combine(targetRoot,dir);
+      if(Directory.Exists(full)){try{Directory.Delete(full,true);}catch{}}
+    }
+    string[] oldFiles=new[]{"stub-manifest.json","package.json","update-result.json","update-plan.json","update.lock","desktop-control.json"};
+    foreach(string file in oldFiles){
+      string full=Path.Combine(targetRoot,file);
+      if(File.Exists(full)){try{File.Delete(full);}catch{}}
+    }
+  }
   async Task Install(){
     if(IsRunning()){MessageBox.Show("رادار را از آیکون کنار ساعت ببند؛ سپس نصب را تکرار کن.","برنامه باز است");return;}
     working=true;install.Enabled=false;desktop.Enabled=false;launch.Enabled=false;extension.Enabled=false;
     try {
-      status.Text="در حال آماده‌سازی فایل‌ها…";
-      string version=Assembly.GetExecutingAssembly().GetName().Version.ToString();
+      status.Text="در حال آماده‌سازی و بررسی فایل‌های نصب…";
       string build=Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
-      string app=Path.Combine(root,"apps",build);
+      string staging=Path.Combine(root,"apps","_extract_"+Guid.NewGuid().ToString("N"));
+      bool isStub=false;
       await Task.Run(()=>{
-        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(staging);
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
-          int n=0;foreach(var entry in zip.Entries){string target=Path.GetFullPath(Path.Combine(app,entry.FullName));if(!target.StartsWith(Path.GetFullPath(app)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("Invalid package entry.");if(entry.FullName.EndsWith("/")){Directory.CreateDirectory(target);continue;}Directory.CreateDirectory(Path.GetDirectoryName(target));using(var input=entry.Open())using(var output=File.Create(target))input.CopyTo(output);n++;int percentage=(int)((long)n*90/Math.Max(1,zip.Entries.Count));BeginInvoke(new Action(()=>progress.Value=percentage));}
+          int n=0;foreach(var entry in zip.Entries){
+            string norm=entry.FullName.Replace('\\','/');
+            string target=Path.GetFullPath(Path.Combine(staging,norm));
+            if(!target.StartsWith(Path.GetFullPath(staging)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("Invalid package entry.");
+            if(((entry.ExternalAttributes>>16)&0xF000)==0xA000)throw new Exception("Symlinks are not allowed in package.");
+            if(norm.EndsWith("/")){Directory.CreateDirectory(target);continue;}
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            using(var input=entry.Open())using(var output=File.Create(target))input.CopyTo(output);
+            n++;int percentage=(int)((long)n*85/Math.Max(1,zip.Entries.Count));BeginInvoke(new Action(()=>progress.Value=percentage));
+          }
         }
       });
-      // Only program files are replaced. data/ and browser profiles are never in the payload.
-      CopyExtension(app,root);
-      InstallNative(app,root,true);
-      File.Copy(Path.Combine(app,"LeadRadar.exe"),Path.Combine(root,"LeadRadar.exe"),true);
-      File.WriteAllText(Path.Combine(root,"current-app.txt"),build);
+      // Clean stale runtime files only AFTER extraction succeeds so a failed install never bricks the app!
+      await Task.Run(()=>CleanPreviousAppBinaries(root));
+      isStub=File.Exists(Path.Combine(staging,"stub-manifest.json"));
+      if(isStub){
+        CopyDirectoryRecursive(staging,root);
+        InstallNative(staging,root,true);
+        File.WriteAllText(Path.Combine(root,"current-app.txt"),"STUB");
+        try{Directory.Delete(staging,true);}catch{}
+      }else{
+        string app=Path.Combine(root,"apps",build);
+        if(Directory.Exists(app))Directory.Delete(app,true);
+        Directory.Move(staging,app);
+        CopyExtension(app,root);
+        InstallNative(app,root,true);
+        File.Copy(Path.Combine(app,"LeadRadar.exe"),Path.Combine(root,"LeadRadar.exe"),true);
+        File.Copy(Path.Combine(app,"license-public.json"),Path.Combine(root,"license-public.json"),true);
+        File.Copy(Path.Combine(app,"update-public.json"),Path.Combine(root,"update-public.json"),true);
+        File.WriteAllText(Path.Combine(root,"current-app.txt"),build);
+      }
       var shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
       string menu=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"Lead Radar");Directory.CreateDirectory(menu);
       Shortcut(shell,Path.Combine(menu,"Lead Radar.lnk"));if(desktop.Checked)Shortcut(shell,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"Lead Radar.lnk"));
-      progress.Value=100;status.Text="نصب تمام شد. اطلاعات قبلی پاک نشده‌اند.";working=false;
+      progress.Value=100;status.Text=isStub?"راه‌انداز اولیه نصب شد؛ اکنون لایسنس را فعال کنید.":"نصب تمام شد. اطلاعات قبلی پاک نشده‌اند.";working=false;
       if(launch.Checked)Process.Start(new ProcessStartInfo(Path.Combine(root,"LeadRadar.exe")){WorkingDirectory=root,UseShellExecute=true});
-      if(extension.Checked)ShowExtensionGuide();else Close();
+      if(!isStub&&extension.Checked)ShowExtensionGuide();else Close();
     }catch(Exception error){working=false;install.Enabled=true;desktop.Enabled=true;launch.Enabled=true;extension.Enabled=true;status.Text="نصب کامل نشد.";MessageBox.Show(error.Message,"خطای نصب",MessageBoxButtons.OK,MessageBoxIcon.Error);}
   }
   static string ChromePath(){

@@ -1,9 +1,10 @@
 import express, { type ErrorRequestHandler } from 'express';
 import helmet from 'helmet';
+import { timingSafeEqual } from 'node:crypto';
 import { resolve } from 'node:path';
 import { closeAllBrowsers, closeBrowser, browserOpen, browserLoginStatus, navigateSearch, openBrowser, openDetail, selectedPage, startOfficialLogin, tabs } from './browser.js';
 import { adsCsv, db, getAd, getAds, updateAd } from './store.js';
-import { cleanText, detailUrl, parseSource, searchPageContext, searchUrl, sources } from './policy.js';
+import { cleanText, detailUrl, parseSource, searchPageContext, sources } from './policy.js';
 import { normalizeIranianPhone } from '../server/extractor.js';
 import { campaignCities, sourceSearchPlan } from '../server/source-catalog.js';
 import { captureCurrentDetail, captureCurrentSearch, captureVisibleContact, requestSelectedContact, visibleContactStatus } from './capture.js';
@@ -15,16 +16,19 @@ import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts } from '../shared/history.js';
 import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
 import { getConfiguredBrowserInterval, getConfiguredMaxBrowserAds, setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMaxBrowserAds, setConfiguredSourceIntervals } from '../shared/browser-rate-limit.js';
+import { installLicenseMiddleware } from '../server/license-guard.js';
+import { MESSENGER_PLATFORMS, toInternational98 } from '../shared/outreach.js';
+import { checkMessengerLogin, closeAllMessengerBrowsers, closeMessengerBrowser, openMessengerBrowser, parseMessengerPlatform, sendMessengerMessage } from './messengers.js';
+
+function constantTimeEquals(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
 
 const app = express();
 const port = Number(process.env.COMPANION_PORT ?? 4311);
-app.get('/api/health',(_req,res)=>res.json({ok:true,service:'lead-radar-companion',runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development'}));
-app.post('/api/desktop/shutdown',(req,res)=>{
-  if(!process.env.LEAD_RADAR_CONTROL_TOKEN||req.get('x-desktop-token')!==process.env.LEAD_RADAR_CONTROL_TOKEN)return res.status(403).json({error:'Not authorized'});
-  res.once('finish',()=>{void shutdown();});res.json({ok:true});
-});
-installDesktopUpdateGate(app,()=>dataResetStatus(db,'companion').active);
-restoreDetailJobs();
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
 app.use((req, res, next) => {
@@ -38,6 +42,26 @@ app.use((req, res, next) => {
   }
   next();
 });
+app.get('/api/health',(_req,res)=>res.json({ok:true,service:'lead-radar-companion',runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development'}));
+app.use('/api', (req, res, next) => {
+  const expected = process.env.LEAD_RADAR_COMPANION_TOKEN;
+  if (!expected || req.path === '/health' || req.path === '/desktop/shutdown' || req.path.startsWith('/desktop/update-')) {
+    return next();
+  }
+  const provided = req.get('x-companion-token') || (req.get('authorization')?.startsWith('Bearer ') ? req.get('authorization')!.slice(7).trim() : '');
+  if (!constantTimeEquals(provided, expected)) {
+    res.status(403).json({ error: 'دسترسی مستقیم به سرویس همراه مجاز نیست.' });
+    return;
+  }
+  next();
+});
+app.post('/api/desktop/shutdown',(req,res)=>{
+  if(!constantTimeEquals(req.get('x-desktop-token'),process.env.LEAD_RADAR_CONTROL_TOKEN))return res.status(403).json({error:'Not authorized'});
+  res.once('finish',()=>{void shutdown();});res.json({ok:true});
+});
+installDesktopUpdateGate(app,()=>dataResetStatus(db,'companion').active);
+installLicenseMiddleware(app);
+restoreDetailJobs();
 app.use(express.json({ limit: '32kb' }));
 app.get('/lead-radar-extension.zip',(_req,res)=>res.download(resolve('src/web/public/lead-radar-extension.zip')));
 app.get('/api/state', (_req, res) => {
@@ -205,24 +229,62 @@ app.get('/api/export.json', (_req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="saved-ads.json"');
   res.json({ format: 'lead-radar-local-ads-v1', items: getAds() });
 });
+app.get('/api/messengers/status', async (_req, res) => {
+  const results = await Promise.all(MESSENGER_PLATFORMS.map((p) => checkMessengerLogin(p.id)));
+  res.json({ platforms: results });
+});
+app.post('/api/messengers/:platform/open', async (req, res) => {
+  const platform = parseMessengerPlatform(req.params.platform);
+  await openMessengerBrowser(platform);
+  res.json(await checkMessengerLogin(platform));
+});
+app.post('/api/messengers/:platform/close', async (req, res) => {
+  const platform = parseMessengerPlatform(req.params.platform);
+  await closeMessengerBrowser(platform);
+  res.json({ platform, open: false, state: 'not-open' });
+});
+app.get('/api/messengers/:platform/status', async (req, res) => {
+  const platform = parseMessengerPlatform(req.params.platform);
+  res.json(await checkMessengerLogin(platform));
+});
+app.post('/api/messengers/:platform/send', async (req, res) => {
+  const platform = parseMessengerPlatform(req.params.platform);
+  const phone = String(req.body?.phone ?? '').trim();
+  const message = String(req.body?.message ?? '').trim();
+  const title = String(req.body?.title ?? '').trim();
+  if (!phone || !message) throw new Error('شماره و متن پیام الزامی است.');
+  toInternational98(phone);
+  res.json(await sendMessengerMessage({ platform, phone, message, title }));
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'مسیر API در سرویس همراه یافت نشد.' });
+});
+
 app.get('/',async(_req,res,next)=>{try{const health=await fetch('http://127.0.0.1:4300/api/health',{signal:AbortSignal.timeout(1500)});if(health.ok)return res.redirect('http://127.0.0.1:4300/');}catch{}next();});
 app.get('/legacy',(_req,res)=>res.sendFile(resolve('src/companion/ui/index.html')));
 app.use(express.static(resolve('src/companion/ui')));
 app.get('/{*path}', (_req, res) => res.sendFile(resolve('src/companion/ui/index.html')));
 const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
   const message = error instanceof Error ? error.message : 'خطای نامشخص';
+  const status = typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : 400;
   console.error('[companion]', message);
-  res.status(400).json({ error: message });
+  res.status(status >= 400 && status < 600 ? status : 400).json({ error: message });
 };
+
 app.use(errors);
 
 const server = app.listen(port, '127.0.0.1', () => {
   console.log(`Lead Radar Companion: http://127.0.0.1:${port}`);
 });
+let shuttingDown = false;
 async function shutdown() {
-  await closeAllBrowsers();
-  db.close();
-  server.close();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { await closeAllBrowsers(); } catch (err) { console.error('[companion] closeAllBrowsers:', err); }
+  try { await closeAllMessengerBrowsers(); } catch (err) { console.error('[companion] closeAllMessengerBrowsers:', err); }
+  try { server.closeAllConnections?.(); server.close(); } catch { /* ignore */ }
+  try { db.close(); } catch { /* ignore */ }
 }
 process.once('SIGINT', () => { void shutdown(); });
 process.once('SIGTERM', () => { void shutdown(); });

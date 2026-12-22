@@ -85,6 +85,82 @@
     </form>
   </details>
 
+  <details id="capture-section">
+    <summary>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
+      ثبت سریع و خودکار
+    </summary>
+    <div class="section-stack">
+      <button id="capture-active" type="button">ثبت از برگهٔ فعلی (آگهی / نقشه)</button>
+      <div class="toggle-list">
+        <label class="toggle-row">
+          <input id="toggle-auto-ad" type="checkbox" checked>
+          <span>ثبت خودکار تماس آگهی (دیوار / شیپور)</span>
+        </label>
+        <label class="toggle-row">
+          <input id="toggle-auto-map" type="checkbox">
+          <span>ثبت خودکار مکان نقشه (گوگل مپ / نشان / بلد / اول)</span>
+        </label>
+      </div>
+      <details class="nested-details">
+        <summary>ثبت دستی شماره در بانک</summary>
+        <form id="manual-contact">
+          <label>نام یا عنوان
+            <input name="title" minlength="2" maxlength="160" placeholder="مثلاً فروشگاه آفتاب" required>
+          </label>
+          <label>شمارهٔ تماس
+            <input name="phone" type="tel" dir="ltr" placeholder="0912…" required>
+          </label>
+          <div class="two-col">
+            <label>شهر (اختیاری)
+              <input name="city" maxlength="80" placeholder="تهران">
+            </label>
+            <label>یادداشت (اختیاری)
+              <input name="note" maxlength="200" placeholder="توضیح کوتاه">
+            </label>
+          </div>
+          <button>ثبت شماره در بانک محلی</button>
+        </form>
+      </details>
+    </div>
+  </details>
+
+  <details id="speed-section">
+    <summary>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0"/>
+      </svg>
+      کنترل سرعت و ریت‌لیمیت
+    </summary>
+    <div class="section-stack">
+      <div class="preset-grid" role="group" aria-label="حالت‌های آماده سرعت">
+        <button type="button" class="secondary speed-preset" data-preset="turbo" data-interval="3" data-hourly="120" data-max="50">توربو · ۳ث</button>
+        <button type="button" class="secondary speed-preset" data-preset="fast" data-interval="5" data-hourly="80" data-max="40">سریع · ۵ث</button>
+        <button type="button" class="secondary speed-preset" data-preset="balanced" data-interval="10" data-hourly="60" data-max="30">متعادل · ۱۰ث</button>
+        <button type="button" class="secondary speed-preset" data-preset="conservative" data-interval="25" data-hourly="20" data-max="15">محتاط · ۲۵ث</button>
+      </div>
+      <form id="speed-form">
+        <div class="speed-grid">
+          <label>فاصله (ثانیه)
+            <input name="intervalSec" type="number" min="1" max="60" value="10" required>
+          </label>
+          <label>سقف ساعتی
+            <input name="hourlyLimit" type="number" min="5" max="500" value="60" required>
+          </label>
+          <label>حداکثر آگهی
+            <input name="maxAds" type="number" min="1" max="100" value="30" required>
+          </label>
+        </div>
+        <div class="actions">
+          <button>اعمال سرعت</button>
+          <button id="reset-cooldown" type="button" class="secondary">ریست انتظار</button>
+        </div>
+      </form>
+    </div>
+  </details>
+
   <div class="job-card">
     <div class="job-heading">
       <svg viewBox="0 0 24 24" aria-hidden="true">

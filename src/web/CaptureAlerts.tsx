@@ -9,6 +9,9 @@ export default function CaptureAlerts({runs,busy,onFocus,onResume}:{runs:PausedC
   const [notice,setNotice]=useState('');
   const [enabled,setEnabled]=useState(()=>{try{return localStorage.getItem('radar-notifications-enabled')==='1';}catch{return false;}});
   const seen=useRef(new Set<string>());
+  const onFocusRef=useRef(onFocus);
+  onFocusRef.current=onFocus;
+  const skipNextImmediateRing=useRef(false);
   const audio=useRef<AudioContext|null>(null);
   const [soundEnabled,setSoundEnabled]=useState(false);
   const [acknowledged,setAcknowledged]=useState<Set<string>>(()=>{try{return new Set(JSON.parse(localStorage.getItem('radar-alerts-acknowledged')||'[]'));}catch{return new Set();}});
@@ -18,13 +21,16 @@ export default function CaptureAlerts({runs,busy,onFocus,onResume}:{runs:PausedC
   useEffect(()=>{
     if(!soundEnabled||!pendingSignal)return;
     const ring=()=>{try{if(audio.current)playAlertTone(audio.current);}catch{setNotice('مرورگر پخش صدا را متوقف کرده؛ دوباره فعال‌کردن صدا را بزن.');setSoundEnabled(false);}};
-    ring();const timer=window.setInterval(ring,30000);
+    if(skipNextImmediateRing.current){skipNextImmediateRing.current=false;}else{ring();}
+    const timer=window.setInterval(ring,30000);
     return()=>window.clearInterval(timer);
   },[soundEnabled,pendingSignal]);
   const activateSound=async()=>{
     if(soundEnabled){setSoundEnabled(false);setNotice('صدای هشدار خاموش شد؛ پیام داخل پنل باقی می‌ماند.');return;}
+    if(typeof AudioContext==='undefined'){setNotice('مرورگر از پخش صدای هشدار پشتیبانی نمی‌کند.');return;}
     try{
       audio.current??=new AudioContext();await audio.current.resume();playAlertTone(audio.current);
+      skipNextImmediateRing.current=true;
       setSoundEnabled(true);setNotice('صدای هشدار فعال شد. برای توقف تازه، تا تأیید تو هر ۳۰ ثانیه تکرار می‌شود.');
     }catch{setSoundEnabled(false);setNotice('فعال‌کردن صدا ممکن نشد؛ تنظیمات صدای این برگه را بررسی کن.');}
   };
@@ -39,17 +45,18 @@ export default function CaptureAlerts({runs,busy,onFocus,onResume}:{runs:PausedC
     return()=>{document.title=original;};
   },[paused.length]);
   useEffect(()=>{
+    let added=false;
     for(const run of paused) {
       const key=captureAlertKey(run);
       if(!enabled||permission!=='granted'||seen.current.has(key))continue;
       try{
         const notification=new Notification('رادار لید · صف متوقف شد',{body:captureAlertText(run),tag:`radar-${run.id}`});
-        notification.onclick=()=>{window.focus();onFocus(run);notification.close();};
-        seen.current.add(key);
+        notification.onclick=()=>{window.focus();onFocusRef.current(run);notification.close();};
+        seen.current.add(key);added=true;
       }catch{setNotice('اعلان سیستم در این مرورگر در دسترس نیست؛ هشدار داخل پنل فعال است.');}
     }
-    try{localStorage.setItem('radar-alerts-seen',JSON.stringify([...seen.current].slice(-100)));}catch{}
-  },[runs,permission,enabled]);
+    if(added){try{localStorage.setItem('radar-alerts-seen',JSON.stringify([...seen.current].slice(-100)));}catch{}}
+  },[paused,permission,enabled]);
   const enable=async()=>{
     if(enabled){setEnabled(false);try{localStorage.setItem('radar-notifications-enabled','0');}catch{}setNotice('اعلان سیستم خاموش شد؛ هشدار پنل فعال است.');return;}
     try{const value=await Notification.requestPermission();setPermission(value);setEnabled(value==='granted');try{localStorage.setItem('radar-notifications-enabled',value==='granted'?'1':'0');}catch{}setNotice(value==='granted'?'اعلان فعال شد؛ برای دریافت آن پنل را باز نگه دار.':'اعلان اجازه نگرفت؛ هشدار داخل پنل همچنان فعال است.');}

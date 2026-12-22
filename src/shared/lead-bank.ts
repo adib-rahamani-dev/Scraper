@@ -1,4 +1,5 @@
 import type { Lead } from './types.js';
+import { safeCsvCell } from './security.js';
 
 /** The same query matches Persian/Arabic text and Persian/Latin phone digits. */
 export function bankSearchText(value: string): string {
@@ -13,7 +14,7 @@ export type BankFilters = { search: string; source: string; city: string; catego
 export function filterBankLeads(leads: Lead[], filters: BankFilters): Lead[] {
   const terms = bankSearchText(filters.search).split(' ').filter(Boolean);
   return leads.filter(lead => {
-    const haystack = bankSearchText(`${lead.title} ${lead.phone} ${lead.city} ${lead.category} ${lead.address ?? ''}`);
+    const haystack = bankSearchText(`${lead.title} ${lead.phone} ${lead.city} ${lead.category} ${lead.address ?? ''} ${lead.note ?? ''}`);
     return terms.every(term => haystack.includes(term))
       && (!filters.source || lead.source === filters.source)
       && (!filters.city || lead.city === filters.city)
@@ -27,12 +28,7 @@ export function filterBankLeads(leads: Lead[], filters: BankFilters): Lead[] {
 }
 
 export function visibleLeadsCsv(leads: Lead[]): string {
-  const cell = (value: unknown): string => {
-    const text = String(value ?? '');
-    const safe = /^[\s\uFEFF]*[=+@-]/.test(text) ? `'${text}` : text;
-    return `"${safe.replace(/"/g, '""')}"`;
-  };
   const header = ['عنوان', 'شماره تماس', 'شهر', 'دسته‌بندی', 'نشانی', 'وب‌سایت', 'توضیحات', 'منبع', 'مبنای ثبت تماس', 'امتیاز', 'وضعیت', 'لینک مرجع', 'تاریخ ثبت', 'زمان تأیید'];
   const rows = leads.map(lead => [lead.title, lead.phone, lead.city, lead.category, lead.address, lead.website, lead.description, lead.source, lead.contactBasis || 'public-html', lead.score, lead.status, lead.url, lead.discoveredAt, lead.verifiedAt]);
-  return '\uFEFF' + [header, ...rows].map(row => row.map(cell).join(',')).join('\r\n');
+  return '\uFEFF' + [header, ...rows].map(row => row.map(safeCsvCell).join(',')).join('\r\n');
 }

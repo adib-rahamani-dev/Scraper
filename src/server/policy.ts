@@ -6,12 +6,52 @@ const blockedHostnames = new Set(['localhost', 'localhost.localdomain', '0.0.0.0
 function isPrivateIpv4(hostname: string): boolean {
   const parts = hostname.split('.').map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  return parts[0] === 10
-    || parts[0] === 127
-    || (parts[0] === 169 && parts[1] === 254)
-    || (parts[0] === 172 && (parts[1] ?? 0) >= 16 && (parts[1] ?? 0) <= 31)
-    || (parts[0] === 192 && parts[1] === 168)
-    || parts[0] === 0;
+  const a = parts[0] ?? 0;
+  const b = parts[1] ?? 0;
+  const c = parts[2] ?? 0;
+  return a === 0
+    || a === 10
+    || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224;
+}
+
+function isPrivateIpv6(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (normalized === '::' || normalized === '::1') return true;
+  if (normalized.startsWith('::ffff:')) {
+    const mapped = normalized.slice(7);
+    if (isIP(mapped) === 4) return isPrivateIpv4(mapped);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1]!, 16);
+      const lo = parseInt(hexMatch[2]!, 16);
+      return isPrivateIpv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+    }
+    return true;
+  }
+  const firstGroup = normalized.split(':')[0] || '0';
+  const first = parseInt(firstGroup, 16);
+  if (!Number.isFinite(first)) return true;
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (normalized.startsWith('64:ff9b:')) return true; // NAT64
+  if (normalized.startsWith('2001:db8:')) return true; // documentation
+  return false;
+}
+
+export function isBlockedIpAddress(address: string): boolean {
+  const cleaned = address.replace(/^\[|\]$/g, '').trim();
+  const family = isIP(cleaned);
+  if (family === 4) return isPrivateIpv4(cleaned);
+  if (family === 6) return isPrivateIpv6(cleaned);
+  return false;
 }
 
 export function validatePublicUrl(value: string): URL {
@@ -27,7 +67,7 @@ export function validatePublicUrl(value: string): URL {
   if (blockedHostnames.has(hostname) || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
     throw new Error('نشانی‌های محلی یا داخلی قابل خزش نیستند.');
   }
-  if (isIP(ipHostname) && (isPrivateIpv4(ipHostname) || ipHostname === '::1' || ipHostname.startsWith('fc') || ipHostname.startsWith('fd') || ipHostname.startsWith('fe80'))) {
+  if (isIP(ipHostname) && isBlockedIpAddress(ipHostname)) {
     throw new Error('آدرس IP خصوصی قابل خزش نیست.');
   }
   if (url.username || url.password) throw new Error('لینک دارای نام کاربری یا رمز عبور مجاز نیست.');

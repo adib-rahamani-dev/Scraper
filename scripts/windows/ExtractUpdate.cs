@@ -22,7 +22,22 @@ class ExtractUpdate {
         total+=entry.Length;if(total>1500000000L||entry.Length>300000000L)throw new Exception("Archive too large");
       }
       Directory.CreateDirectory(destination);
-      foreach(var entry in archive.Entries){if(entry.FullName.EndsWith("/"))continue;string path=Path.GetFullPath(Path.Combine(destination,entry.FullName.Replace('/',Path.DirectorySeparatorChar)));Directory.CreateDirectory(Path.GetDirectoryName(path));using(var input=entry.Open())using(var output=new FileStream(path,FileMode.CreateNew))input.CopyTo(output);}
+      long writtenTotal=0;
+      var buffer=new byte[65536];
+      foreach(var entry in archive.Entries){
+        if(entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\"))continue;
+        string path=Path.GetFullPath(Path.Combine(destination,entry.FullName.Replace('/',Path.DirectorySeparatorChar).Replace('\\',Path.DirectorySeparatorChar)));
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        long entryWritten=0;
+        using(var input=entry.Open())using(var output=new FileStream(path,FileMode.CreateNew)){
+          int count;
+          while((count=input.Read(buffer,0,buffer.Length))>0){
+            entryWritten+=count;writtenTotal+=count;
+            if(entryWritten>300000000L||writtenTotal>1500000000L)throw new Exception("Archive uncompressed size exceeded limit");
+            output.Write(buffer,0,count);
+          }
+        }
+      }
     }return 0;
   }catch(Exception error){Console.Error.WriteLine(error.Message);return 1;}}
 }

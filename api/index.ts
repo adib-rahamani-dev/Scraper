@@ -1,1 +1,3 @@
-export { default } from '../src/server/index.js';
+import { createVercelAdminApp } from '../src/admin/vercel-admin.js';
+
+export default createVercelAdminApp();

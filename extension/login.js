@@ -1,14 +1,18 @@
 (() => {
   const visible=e=>Boolean(e && e.getClientRects().length && !e.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(e).visibility!=='hidden');
   const label=e=>(e.innerText || e.getAttribute('aria-label') || '').replace(/\s+/g,' ').trim();
+  const normLabel=e=>label(e).replace(/[\u200c\u200d]/g,' ');
   const phoneField=()=>[...document.querySelectorAll('input')].find(e=>visible(e) && (e.name==='phone'||e.name==='username'||e.autocomplete==='tel-national'||e.type==='tel') && e.autocomplete!=='one-time-code');
-  const otp=()=>[...document.querySelectorAll('input')].some(e=>visible(e) && (e.autocomplete==='one-time-code'||/otp|verification|code/i.test(e.name))) || /کد (?:تأیید|تایید|فعال.?سازی).*(?:وارد|ارسال)|کد پیامک/.test(document.body.innerText);
+  const otp=()=>{
+    if([...document.querySelectorAll('input')].some(e=>visible(e) && (e.autocomplete==='one-time-code'||/otp|verification|code/i.test(e.name))))return true;
+    return [...document.querySelectorAll('[role="dialog"], form, .kt-modal')].filter(visible).some(node=>/کد (?:تأیید|تایید|فعال.?سازی).*(?:وارد|ارسال)|کد پیامک/.test(node.innerText||''));
+  };
   const site=()=>/^(www\.)?divar\.ir$/.test(location.hostname)?'divar':/^(www\.)?sheypoor\.com$/.test(location.hostname)?'sheypoor':null;
   function currentStatus() {
     if(!site())throw new Error('بررسی ورود فقط در سایت اصلی مجاز است.');
     if(otp())return {state:'awaiting-code',message:'منتظر کد تأیید در سایت اصلی'};
     if(phoneField())return {state:'signed-out',message:'فرم ورود باز است؛ وارد نشده‌ای'};
-    const controls=[...document.querySelectorAll('button,a,[role="button"]')].filter(visible).map(label);
+    const controls=[...document.querySelectorAll('button,a,[role="button"]')].filter(visible).map(normLabel);
     if(controls.some(value=>/^(خروج|خروج از حساب(?: کاربری)?|خروج از شیپور)$/.test(value)))return {state:'signed-in',message:'ورود فعال است؛ دکمهٔ خروج حساب دیده شد'};
     if(controls.some(value=>/^(ورود به حساب کاربری|ورود یا ثبت نام|ورود یا ثبت نام در شیپور)$/.test(value)))return {state:'signed-out',message:'وارد نشده‌ای؛ سایت گزینهٔ ورود نشان می‌دهد'};
     return {state:'unknown',message:'ورود هنوز قابل تأیید نیست؛ بررسی حساب را بزن',accountControls:diagnostics()};
@@ -35,7 +39,7 @@
     let field=phoneField();
     if(!field) {
       if(source==='divar') {
-        const menu=[...document.querySelectorAll('button')].find(e=>visible(e)&&label(e).includes('دیوار من'));
+        const menu=[...document.querySelectorAll('button,[role="button"]')].find(e=>visible(e)&&label(e).includes('دیوار من'));
         if(!menu) throw new Error('منوی حساب دیوار پیدا نشد؛ صفحه هنوز آماده نیست.');
         menu.click();
         const entry=await wait(()=>[...document.querySelectorAll('button,[role="button"]')].find(e=>visible(e)&&label(e).includes('ورود به حساب کاربری')) || (currentStatus().state==='signed-in'?'signed-in':null));
@@ -54,12 +58,12 @@
       throw new Error('فرم شماره نمایش داده نشد؛ ممکن است سایت نیاز به بررسی دستی داشته باشد.');
     }
     if(!phone) return {state:'phone-form',message:'فرم رسمی شماره آماده است.'};
-    const normalized=String(phone).replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/\s|-/g,'');
+    const normalized=String(phone).replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\s|-/g,'');
     if(!/^09\d{9}$/.test(normalized)) throw new Error('شماره همراه باید ۱۱ رقم و با 09 شروع شود.');
     const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
     setter.call(field,normalized);field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
     if(options.submit===false) return {state:'phone-filled',message:'شماره در فرم رسمی قرار گرفت.'};
-    const submit=await wait(()=>[...document.querySelectorAll('button')].find(e=>visible(e)&&!e.disabled&&(/^(بعدی|ادامه|ارسال کد|دریافت کد)$/.test(label(e)) || (source==='sheypoor'&&label(e)==='ورود یا ثبت نام در شیپور'))),4000);
+    const submit=await wait(()=>[...document.querySelectorAll('button')].find(e=>visible(e)&&!e.disabled&&(/^(بعدی|ادامه|ارسال کد|دریافت کد|دریافت کد ت[أا]یید|ت[أا]یید و ادامه)$/.test(normLabel(e)) || (source==='sheypoor'&&normLabel(e)==='ورود یا ثبت نام در شیپور'))),4000);
     if(!submit) throw new Error('دکمهٔ ارسال کد آماده نیست؛ شماره یا پیام سایت را بررسی کن.');
     submit.click();
     if(await wait(otp,15000)) return {state:'awaiting-code',message:'کد ارسال شد؛ فقط کد را در فرم رسمی سایت وارد کن.'};

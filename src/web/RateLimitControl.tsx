@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sliders, Zap, Shield, Scale, Check, RefreshCw, AlertTriangle,
   Clock, Layers, Lock, Cpu, Activity, RotateCcw, Sparkles, ChevronDown, Gauge,
@@ -101,6 +101,12 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
   const [perSourceOpen, setPerSourceOpen] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const scheduleClearSuccess = (ms: number) => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => { setSuccess(''); timerRef.current = null; }, ms);
+  };
+  useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
 
   const loadTelemetry = async () => {
     try {
@@ -169,7 +175,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
         ? 'تنظیمات ذخیره شد و همزمان در سرور، سرویس همراه و افزونه کروم اعمال گردید.'
         : 'تنظیمات با موفقیت در دیتابیس محلی و پروسه‌های سرور اعمال شد.');
       onSaved?.();
-      setTimeout(() => setSuccess(''), 4500);
+      scheduleClearSuccess(4500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطای نامشخص در ثبت تنظیمات');
     } finally {
@@ -184,7 +190,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
       await browserCommand('reset-rate-limit', source ? { source } : {});
       await loadTelemetry();
       setSuccess(source ? `سهمیه و کول‌داون «${SOURCE_LABELS[source] || source}» بازنشانی شد.` : 'سهمیه و کول‌داون همه منابع مرورگر بازنشانی شد.');
-      setTimeout(() => setSuccess(''), 3500);
+      scheduleClearSuccess(3500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'افزونه متصل نیست یا بازنشانی انجام نشد.');
     } finally {
@@ -237,11 +243,11 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
         </div>
         <div className="rate-limit-badge">
           <span className={`preset-pill ${currentPreset}`}>
-            {currentPreset === 'turbo' && '🚀 حالت توربو و سریع'}
-            {currentPreset === 'fast' && '⚡ پرسرعت'}
-            {currentPreset === 'balanced' && '⚖️ استاندارد و متعادل'}
-            {currentPreset === 'conservative' && '🛡️ محتاطانه و ضدبلاک'}
-            {currentPreset === 'custom' && '⚙️ شخصی‌سازی‌شده'}
+            {currentPreset === 'turbo' && <><Sparkles size={14} /> حالت توربو و سریع</>}
+            {currentPreset === 'fast' && <><Zap size={14} /> پرسرعت</>}
+            {currentPreset === 'balanced' && <><Scale size={14} /> استاندارد و متعادل</>}
+            {currentPreset === 'conservative' && <><Shield size={14} /> محتاطانه و ضدبلاک</>}
+            {currentPreset === 'custom' && <><Sliders size={14} /> شخصی‌سازی‌شده</>}
           </span>
         </div>
       </header>
@@ -381,6 +387,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <input
             type="range"
+            aria-label="فاصله بین درخواست‌های مرورگر و افزونه"
             min="2000"
             max="60000"
             step="1000"
@@ -398,6 +405,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <input
             type="range"
+            aria-label="سقف ساعتی درخواست برای هر سایت"
             min="5"
             max="300"
             step="5"
@@ -415,6 +423,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <input
             type="range"
+            aria-label="حداکثر آگهی یا مکان در هر صف"
             min="5"
             max="100"
             step="5"
@@ -432,6 +441,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <input
             type="range"
+            aria-label="تاخیر پایه خزش صفحات عمومی وب"
             min="1000"
             max="30000"
             step="500"
@@ -449,6 +459,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <input
             type="range"
+            aria-label="نوسان تصادفی انسانی"
             min="0"
             max="10000"
             step="500"
@@ -502,7 +513,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
               checked={config.adaptiveBackoff}
               onChange={(e) => setConfig({ ...config, adaptiveBackoff: e.target.checked })}
             />
-            <span>در صورت دریافت خطای موقت `429` یا `503`، سرعت به‌صورت خودکار نصف شود و بعد دوباره تلاش کند.</span>
+            <span>در صورت دریافت خطای موقت <code dir="ltr">429</code> یا <code dir="ltr">503</code>، سرعت به‌صورت خودکار نصف شود و بعد دوباره تلاش کند.</span>
           </label>
         </div>
 
@@ -559,7 +570,7 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
                       min="1"
                       max="60"
                       placeholder="پیش‌فرض"
-                      value={ov.intervalMs ? Math.round(ov.intervalMs / 1000) : ''}
+                      value={ov.intervalMs !== undefined ? Math.round(ov.intervalMs / 1000) : ''}
                       onChange={(e) => updatePerSource(sourceId, 'intervalMs', e.target.value)}
                     />
                   </label>
@@ -570,8 +581,19 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
                       min="5"
                       max="500"
                       placeholder="پیش‌فرض"
-                      value={ov.hourlyLimit ?? ''}
+                      value={ov.hourlyLimit !== undefined ? ov.hourlyLimit : ''}
                       onChange={(e) => updatePerSource(sourceId, 'hourlyLimit', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>سقف صف</span>
+                    <input
+                      type="number"
+                      min="5"
+                      max="100"
+                      placeholder="پیش‌فرض"
+                      value={ov.maxAds !== undefined ? ov.maxAds : ''}
+                      onChange={(e) => updatePerSource(sourceId, 'maxAds', e.target.value)}
                     />
                   </label>
                 </div>

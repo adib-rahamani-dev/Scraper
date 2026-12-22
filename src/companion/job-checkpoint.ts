@@ -20,7 +20,7 @@ export function readJobCheckpoints(db:DatabaseSync):JobCheckpoint[] {
   return rows.flatMap(row=>{
     try {
       const job=JSON.parse(row.queue_state) as JobCheckpoint;
-      if(job.id!==row.id||job.source!==row.source||!['divar','sheypoor'].includes(job.source)||!Array.isArray(job.items)||!job.items.length||job.items.length>20||job.items.length!==row.total||job.items.some(item=>!item||!detailUrl(job.source,item.url))||!Number.isSafeInteger(job.index)||job.index<0||job.index>job.items.length||job.processed!==row.processed||job.failed!==row.failed||job.index!==job.processed+job.failed||!job.context||['topic','city','region'].some(key=>typeof job.context[key as keyof typeof job.context]!=='string'))return [];
+      if(job.id!==row.id||job.source!==row.source||!['divar','sheypoor'].includes(job.source)||!Array.isArray(job.items)||!job.items.length||job.items.length>100||job.items.length!==row.total||job.items.some(item=>!item||!detailUrl(job.source,item.url))||!Number.isSafeInteger(job.index)||job.index<0||job.index>job.items.length||job.processed!==row.processed||job.failed!==row.failed||job.index!==job.processed+job.failed||!job.context||['topic','city','region'].some(key=>typeof job.context[key as keyof typeof job.context]!=='string'))return [];
       return [job];
     }catch{return [];}
   });

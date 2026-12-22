@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 export default function DataResetControls({localMode,onChanged}:{localMode:boolean;onChanged:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null);const [text,setText]=useState('');const [scope,setScope]=useState(localMode?'all':'browser');const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');const [dialogOpen,setDialogOpen]=useState(false);const [deleted,setDeleted]=useState<string[]>([]);
+  useEffect(()=>{if(!localMode&&scope==='all')setScope('browser');},[localMode,scope]);
   const act=async(restore=false)=>{setBusy(true);setMessage('');try{
     const bases=restore&&deleted.length?deleted:localMode&&scope==='all'?['/api/companion','/api']:[localMode&&scope==='browser'?'/api/companion':'/api'];
     if(!restore)for(const base of bases){const response=await fetch(`${base}/data/status`);const data=await response.json();if(!response.ok)throw new Error(data.error||'بررسی بانک ممکن نشد؛ هیچ بانکی حذف نشد.');if(data.active)throw new Error('ابتدا اجراهای فعال یا متوقف‌شده را لغو کن؛ هیچ بانکی حذف نشد.');}

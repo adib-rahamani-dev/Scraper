@@ -66,7 +66,7 @@ export function saveCapturedBatch(sourceValue: unknown, itemsValue: unknown, mod
   const items = itemsValue.map(item => normalizeCapture(source, item));
   if(runId && getCaptureRun(db,'captured_ads',runId)?.source !== source) throw new Error('اجرای جست‌وجو نامعتبر است.');
   let saved = 0;
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     for (const item of items) {
       if (insertOrEnrich(item, mode)) saved++;
@@ -91,7 +91,7 @@ export function saveCapturedContact(sourceValue: unknown, raw: unknown) {
   const item = normalizeCapture(source, input.ad);
   const samePhone = db.prepare('SELECT url FROM captured_ads WHERE phone = ?').get(phone) as { url: string } | undefined;
   if (samePhone && samePhone.url !== item.url) throw new Error('این شماره قبلاً برای آگهی دیگری ثبت شده است.');
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     insertOrEnrich(item, 'detail');
     const current = db.prepare('SELECT phone FROM captured_ads WHERE url = ?').get(item.url) as { phone: string | null };
@@ -118,21 +118,21 @@ export function importCapturedAds(value: unknown) {
   });
   let saved = 0;
   let phones = 0;
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     for (const record of records) {
       if (insertOrEnrich(record.ad, 'detail')) saved++;
       if (record.phone) {
         const previous = db.prepare('SELECT url FROM captured_ads WHERE phone = ?').get(record.phone) as { url: string } | undefined;
         if (previous && previous.url !== record.ad.url) throw new Error('یک شماره برای دو آگهی متفاوت در فایل یا بانک وجود دارد.');
-        const current = db.prepare('SELECT phone FROM captured_ads WHERE url = ?').get(record.ad.url) as { phone: string | null };
+        const current = db.prepare('SELECT phone, contact_source FROM captured_ads WHERE url = ?').get(record.ad.url) as { phone: string | null; contact_source: string };
         if (current.phone && current.phone !== record.phone) throw new Error('شمارهٔ این آگهی با بانک ابری متفاوت است.');
-        db.prepare("UPDATE captured_ads SET phone = ?, contact_basis = ?, contact_source = 'local-import', updated_at = ? WHERE url = ?")
+        db.prepare("UPDATE captured_ads SET phone = ?, contact_basis = ?, contact_source = CASE WHEN contact_source = '' THEN 'local-import' ELSE contact_source END, updated_at = ? WHERE url = ?")
           .run(record.phone, record.basis, new Date().toISOString(), record.ad.url);
         phones++;
       }
-      db.prepare('UPDATE captured_ads SET status = ?, note = CASE WHEN ? != \'\' THEN ? ELSE note END, updated_at = ? WHERE url = ?')
-        .run(record.status, record.note, record.note, new Date().toISOString(), record.ad.url);
+      db.prepare("UPDATE captured_ads SET status = CASE WHEN status IN ('contacted','done') AND ? = 'new' THEN status ELSE ? END, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ? WHERE url = ?")
+        .run(record.status, record.status, record.note, record.note, new Date().toISOString(), record.ad.url);
     }
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -168,20 +168,33 @@ export function bulkUpdateCapturedAds(ids: number[], status: string): number {
   const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
   if (!validIds.length) return 0;
   const now = new Date().toISOString();
-  const placeholders = validIds.map(() => '?').join(',');
-  return Number(db.prepare(`UPDATE captured_ads SET status = ?, updated_at = ? WHERE id IN (${placeholders})`).run(status, now, ...validIds).changes);
+  let total = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (let i = 0; i < validIds.length; i += 500) {
+      const chunk = validIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      total += Number(db.prepare(`UPDATE captured_ads SET status = ?, updated_at = ? WHERE id IN (${placeholders})`).run(status, now, ...chunk).changes);
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  return total;
 }
 
 export function deleteCapturedAdsByIds(ids: number[]): number {
   const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
   if (!validIds.length) return 0;
-  const placeholders = validIds.map(() => '?').join(',');
-  db.exec('BEGIN');
+  let total = 0;
+  db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare(`DELETE FROM captured_ads_members WHERE ad_id IN (${placeholders})`).run(...validIds);
-    const changes = Number(db.prepare(`DELETE FROM captured_ads WHERE id IN (${placeholders})`).run(...validIds).changes);
+    for (let i = 0; i < validIds.length; i += 500) {
+      const chunk = validIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      db.prepare(`DELETE FROM captured_ads_members WHERE ad_id IN (${placeholders})`).run(...chunk);
+      total += Number(db.prepare(`DELETE FROM captured_ads WHERE id IN (${placeholders})`).run(...chunk).changes);
+    }
     db.exec('COMMIT');
-    return changes;
+    return total;
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
@@ -199,7 +212,7 @@ export function issueExtensionToken() {
   const token = randomBytes(32).toString('base64url');
   const createdAt = new Date();
   const expiresAt = new Date(createdAt.getTime() + 90 * 24 * 60 * 60 * 1000);
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('UPDATE extension_tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(createdAt.toISOString());
     db.prepare('INSERT INTO extension_tokens (token_hash, created_at, expires_at) VALUES (?,?,?)')

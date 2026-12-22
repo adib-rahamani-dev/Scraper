@@ -292,14 +292,16 @@ function mapCampaign(row: CampaignRow): Campaign {
   };
 }
 
+import { parseClampedInt } from '../shared/security.js';
+
 const campaignSelect = `
   SELECT campaigns.*,
     (SELECT COUNT(*) FROM projects WHERE projects.campaign_id = campaigns.id) AS project_count,
-    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.status IN ('queued','running')) AS active_runs,
-    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.status = 'queued') AS queued_runs,
-    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.status IN ('completed','skipped')) AS completed_runs,
-    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.status IN ('failed','cancelled')) AS failed_runs,
-    COALESCE((SELECT AVG(runs.progress) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id), 0) AS progress,
+    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.history_batch = '' AND runs.status IN ('queued','running')) AS active_runs,
+    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.history_batch = '' AND runs.status = 'queued') AS queued_runs,
+    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.history_batch = '' AND runs.status IN ('completed','skipped')) AS completed_runs,
+    (SELECT COUNT(*) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.history_batch = '' AND runs.status IN ('failed','cancelled')) AS failed_runs,
+    COALESCE((SELECT AVG(runs.progress) FROM runs JOIN projects ON projects.id = runs.project_id WHERE projects.campaign_id = campaigns.id AND runs.history_batch = ''), 0) AS progress,
     COALESCE((SELECT COUNT(DISTINCT leads.phone) FROM leads JOIN projects ON projects.id = leads.project_id WHERE projects.campaign_id = campaigns.id), 0) AS leads_found
   FROM campaigns`;
 
@@ -399,7 +401,9 @@ export function listLeads(filters: { projectId?: number; campaignId?: number; se
       .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
       .replace(/[يى]/g, 'ی')
       .replace(/ك/g, 'ک')
-      .replace(/[%_]/g, '')
+      .replace(/[\u200c\u200d]/g, ' ')
+      .replace(/[\\%_]/g, '')
+      .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 80);
     if (normalized) {
@@ -409,7 +413,7 @@ export function listLeads(filters: { projectId?: number; campaignId?: number; se
     }
   }
   const sql = `SELECT * FROM leads ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY discovered_at DESC LIMIT ?`;
-  params.push(Math.min(filters.limit ?? 200, 100_000));
+  params.push(parseClampedInt(filters.limit, 200, 1, 100_000));
   return (db.prepare(sql).all(...params) as unknown as LeadRow[]).map(mapLead);
 }
 
@@ -429,15 +433,33 @@ export function updateLeadNote(id: number, note: string): boolean {
 export function bulkUpdateLeadsStatus(ids: number[], status: Lead['status']): number {
   const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
   if (!validIds.length) return 0;
-  const placeholders = validIds.map(() => '?').join(',');
-  return Number(db.prepare(`UPDATE leads SET status = ? WHERE id IN (${placeholders})`).run(status, ...validIds).changes);
+  let total = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (let i = 0; i < validIds.length; i += 500) {
+      const chunk = validIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      total += Number(db.prepare(`UPDATE leads SET status = ? WHERE id IN (${placeholders})`).run(status, ...chunk).changes);
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  return total;
 }
 
 export function deleteLeadsByIds(ids: number[]): number {
   const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
   if (!validIds.length) return 0;
-  const placeholders = validIds.map(() => '?').join(',');
-  return Number(db.prepare(`DELETE FROM leads WHERE id IN (${placeholders})`).run(...validIds).changes);
+  let total = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (let i = 0; i < validIds.length; i += 500) {
+      const chunk = validIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      total += Number(db.prepare(`DELETE FROM leads WHERE id IN (${placeholders})`).run(...chunk).changes);
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  return total;
 }
 
 export function dashboard() {

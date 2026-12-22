@@ -177,6 +177,69 @@ export function saveBusinessContact(db: DatabaseSync, raw: unknown): { contact: 
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 
+/** Saves a quick manual lead/contact entered from the browser extension popup or API. */
+export function saveManualLead(db: DatabaseSync, raw: unknown): { id: number; phone: string; title: string; city: string; duplicate: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('اطلاعات ثبت دستی معتبر نیست.');
+  const input = raw as Record<string, unknown>;
+  const title = text(input.title, 240, 'نام یا عنوان');
+  if (title.length < 2) throw new Error('نام یا عنوان کسب‌وکار باید حداقل ۲ حرف باشد.');
+  const phone = normalizeIranianPhone(text(input.phone, 80, 'شمارهٔ تماس'));
+  if (!phone) throw new Error('شمارهٔ تماس ایرانی معتبر نیست.');
+  const explicitCity = text(input.city, 100, 'شهر');
+  const city = explicitCity || inferIranCityFromText(title) || iranPhoneAreaInfo(phone).city;
+  const category = text(input.category, 160, 'دسته‌بندی');
+  const note = text(input.note, 1000, 'یادداشت');
+  const address = text(input.address, 500, 'نشانی');
+  const description = text(input.description, 2000, 'توضیحات');
+  const rawWebsite = text(input.website, 2048, 'وب‌سایت');
+  let website = '';
+  if (rawWebsite) {
+    try { website = validatePublicUrl(rawWebsite).toString(); } catch { website = ''; }
+  }
+  const rawSource = text(input.source, 40, 'منبع');
+  const allowedManualSources = new Set(['manual', 'generic', 'divar', 'sheypoor', 'iran-tejarat', 'niyazban', 'google-maps', 'neshan', 'balad', 'avval']);
+  const source = allowedManualSources.has(rawSource) ? rawSource : 'manual';
+  const rawUrl = text(input.url, 2048, 'لینک');
+  let url = `https://lead-radar.local/manual/${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (rawUrl) {
+    try { url = validatePublicUrl(rawUrl).toString(); } catch { /* fallback to local manual marker */ }
+  }
+  ensureBusinessContactSchema(db);
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db.prepare('SELECT id, city, note, business_address, business_website, business_description FROM leads WHERE phone = ? ORDER BY id LIMIT 1').get(phone) as { id: number; city: string; note: string; business_address: string; business_website: string; business_description: string } | undefined;
+    if (existing) {
+      db.prepare(`UPDATE leads SET
+        city = CASE WHEN city = '' THEN ? ELSE city END,
+        note = CASE WHEN ? != '' AND note = '' THEN ? ELSE note END,
+        business_address = CASE WHEN business_address = '' AND ? != '' THEN ? ELSE business_address END,
+        business_website = CASE WHEN business_website = '' AND ? != '' THEN ? ELSE business_website END,
+        business_description = CASE WHEN business_description = '' AND ? != '' THEN ? ELSE business_description END
+        WHERE id = ?`)
+        .run(city, note, note, address, address, website, website, description, description, existing.id);
+      db.exec('COMMIT');
+      return { id: existing.id, phone, title, city: existing.city || city, duplicate: true };
+    }
+    let project = db.prepare("SELECT id FROM projects WHERE source = 'manual' AND name = 'ثبت دستی افزونه' AND campaign_id IS NULL ORDER BY id LIMIT 1").get() as { id: number } | undefined;
+    if (!project) {
+      const projectResult = db.prepare(`INSERT INTO projects
+        (campaign_id, name, target_url, source, city, keywords, max_pages, delay_ms, status, created_at, updated_at)
+        VALUES (NULL, 'ثبت دستی افزونه', 'https://lead-radar.local/manual', 'manual', '', '[]', 1, 30000, 'paused', ?, ?)`)
+        .run(now, now);
+      project = { id: Number(projectResult.lastInsertRowid) };
+    }
+    const res = db.prepare(`INSERT INTO leads
+      (project_id, run_id, source, title, phone, city, category, url, score, status, is_business, discovered_at, note,
+       business_address, business_website, business_description,
+       business_contact_source, business_contact_basis, business_verified_at)
+      VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 80, 'new', 1, ?, ?, ?, ?, ?, 'manual-extension', 'direct-consent', ?)`)
+      .run(project.id, source, title, phone, city, category, url, now, note, address, website, description, now);
+    db.exec('COMMIT');
+    return { id: Number(res.lastInsertRowid), phone, title, city, duplicate: false };
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
 export type BusinessContactFilters = { source?: string; city?: string; category?: string; search?: string; limit?: number };
 
 export function listBusinessContacts(db: DatabaseSync, filters: BusinessContactFilters = {}): BusinessContact[] {
@@ -187,7 +250,11 @@ export function listBusinessContacts(db: DatabaseSync, filters: BusinessContactF
     where.push("EXISTS (SELECT 1 FROM json_each(leads.business_provenance) WHERE json_extract(value, '$.source') = ?)"); params.push(filters.source);
   }
   if (filters.city) { where.push('city = ?'); params.push(filters.city); }
-  if (filters.category) { where.push('category LIKE ?'); params.push(`%${filters.category}%`); }
+  if (filters.category) {
+    const escaped = filters.category.replace(/[\\%_]/g, '\\$&');
+    where.push("category LIKE ? ESCAPE '\\'");
+    params.push(`%${escaped}%`);
+  }
   const limit=Math.max(1,Math.min(100_000,Number.isFinite(filters.limit)?Math.floor(filters.limit!):100_000));
   const terms=bankSearchText(filters.search||'').split(' ').filter(Boolean);
   return (db.prepare(`SELECT * FROM leads WHERE ${where.join(' AND ')} ORDER BY discovered_at DESC, id DESC LIMIT 100000`).all(...params) as unknown as ContactRow[]).map(mapContact)

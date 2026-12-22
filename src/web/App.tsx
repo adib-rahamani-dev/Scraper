@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowUpLeft, Check, ChevronDown, CircleHelp, Clock, Command, Copy,
-  Database, Download, ExternalLink, Eye, FileSpreadsheet, Globe2, KeyRound, LayoutDashboard,
-  ListFilter, LoaderCircle, MapPin, Menu, Moon, Phone, Plus, Radar, RefreshCw, Search, Settings,
-  ShieldCheck, Sliders, Sparkles, Star, Sun, Target, TimerReset, Trash2, Users, X,
+  Database, Download, DownloadCloud, ExternalLink, Eye, FileSpreadsheet, Globe2, Kanban, KeyRound, LayoutDashboard,
+  ListFilter, LoaderCircle, MapPin, Menu, MessageCircle, Moon, Phone, Plus, Radar, RefreshCw, Search, Send, Settings,
+  ShieldCheck, Sliders, Sparkles, Star, Sun, Table2, Target, TimerReset, Trash2, Users, X,
 } from 'lucide-react';
 import type { BuiltInSourceId, Campaign, DashboardData, Lead, Project, RateLimitConfig, Run, SourceCatalogItem, SourceId, TopicCampaignResult } from '../shared/types';
+import { APP_VERSION } from '../shared/app-version';
+import { normalizeIranMobile, type OutreachRecipientInput } from '../shared/outreach';
 import CloudCaptureView from './CloudCaptureView';
 import HistoryControls from './HistoryControls';
 import RadarWorkspace from './RadarWorkspace';
@@ -16,17 +18,30 @@ import DesktopUpdateControl from './DesktopUpdateControl';
 import RateLimitControl from './RateLimitControl';
 import Overview from './Overview';
 import ExtensionSetup from './ExtensionSetup';
+import OutreachView from './OutreachView';
+import ErrorBoundary from './ErrorBoundary';
+import { registerApiHandlers } from './api-client';
+import { safeHttpUrl, safeTelHref } from './url-safety';
+import { useSmartPoll } from './useSmartPoll';
+import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './LicenseGateView';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'ratelimit' | 'runs' | 'exports' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'settings';
 class AuthRequiredError extends Error {}
+class LicenseRequiredError extends Error {
+  license: LicenseSnapshot | null;
+  constructor(message: string, license: LicenseSnapshot | null = null) {
+    super(message);
+    this.license = license;
+  }
+}
 
 const sourceLabel: Record<string, string> = {
   auto: 'تشخیص خودکار', divar: 'دیوار', sheypoor: 'شیپور', 'iran-tejarat': 'ایران تجارت',
-  niyazban: 'نیازبان', niaz: 'نیاز', generic: 'سایت عمومی', balad: 'بلد', neshan: 'نشان', 'google-maps': 'گوگل مپ', avval: 'کتاب اول',
+  niyazban: 'نیازبان', niaz: 'نیاز', generic: 'سایت عمومی', balad: 'بلد', neshan: 'نشان', 'google-maps': 'گوگل مپ', avval: 'کتاب اول', manual: 'ثبت دستی',
 };
 const statusLabel: Record<string, string> = {
   ready: 'آماده', running: 'در حال اجرا', paused: 'متوقف', queued: 'در صف', completed: 'تکمیل‌شده', skipped: 'بررسی دستی',
@@ -36,6 +51,9 @@ const statusLabel: Record<string, string> = {
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...options?.headers } });
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 402 || payload.code === 'LICENSE_REQUIRED') {
+    throw new LicenseRequiredError(payload.error ?? 'لایسنس معتبر لازم است.', payload.license ?? null);
+  }
   if (response.status === 401 && path !== '/api/auth/login') throw new AuthRequiredError(payload.error ?? 'ورود لازم است.');
   if (!response.ok) throw new Error(payload.error ?? 'خطا در ارتباط با سرور');
   return payload as T;
@@ -66,6 +84,7 @@ const navGroups: NavGroup[] = [
     items: [
       { id: 'leads', label: 'بانک سرنخ‌ها', icon: Users },
       { id: 'captured', label: 'بانک آگهی‌ها', icon: Database },
+      { id: 'outreach', label: 'پیام‌رسان و ارسال', icon: MessageCircle },
     ],
   },
   {
@@ -80,8 +99,17 @@ const navGroups: NavGroup[] = [
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'settings']);
+function readInitialView(): View {
+  try {
+    const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
+    if (VALID_VIEWS.has(hash)) return hash;
+  } catch { /* ignore */ }
+  return 'analytics';
+}
+
 export default function App() {
-  const [view, setView] = useState<View>('analytics');
+  const [view, setView] = useState<View>(readInitialView);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -99,20 +127,42 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [selectedCampaignId, setSelectedCampaignId] = useState<number | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
+  const [licenseRequired, setLicenseRequired] = useState<LicenseSnapshot | null>(null);
+  const [licenseLocked, setLicenseLocked] = useState(false);
+  const [licenseInfo, setLicenseInfo] = useState<LicenseSnapshot | null>(null);
+  const [updateBanner, setUpdateBanner] = useState<{ available: boolean; latestVersion: string } | null>(null);
+  const [preselectedOutreach, setPreselectedOutreach] = useState<OutreachRecipientInput[]>([]);
   const [loginPassword, setLoginPassword] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window === 'undefined') return 'dark';
-    return (localStorage.getItem('lead_radar_theme') as 'dark' | 'light') || 'dark';
+    try { return localStorage.getItem('lead_radar_theme') === 'light' ? 'light' : 'dark'; }
+    catch { return 'dark'; }
   });
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
-    localStorage.setItem('lead_radar_theme', next);
+    try { localStorage.setItem('lead_radar_theme', next); } catch { /* ignore */ }
     document.documentElement.setAttribute('data-theme', next);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'light' ? '#f8fafc' : '#090d16');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#f6f8fb' : '#090b10');
   };
+
+  useEffect(() => {
+    registerApiHandlers({
+      onAuth: () => setAuthRequired(true),
+      onLicense: (lic) => {
+        setLicenseRequired((lic as LicenseSnapshot) ?? null);
+        setLicenseLocked(true);
+      },
+    });
+    const onHashChange = () => {
+      const next = readInitialView();
+      setView(next);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -120,17 +170,20 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         setCmdQuery('');
         setCmdOpen(o => !o);
-      } else if (e.key === 'Escape' && cmdOpen) {
-        setCmdOpen(false);
+      } else if (e.key === 'Escape') {
+        if (cmdOpen) setCmdOpen(false);
+        else if (topicModalOpen) setTopicModalOpen(false);
+        else if (modalOpen) setModalOpen(false);
+        else if (sidebarOpen) setSidebarOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cmdOpen]);
+  }, [cmdOpen, topicModalOpen, modalOpen, sidebarOpen]);
 
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -138,6 +191,7 @@ export default function App() {
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState<DesktopBridgeStatus | null>(null);
   const loadGeneration = useRef(0);
+  const statusGeneration = useRef(0);
   const runsRef = useRef(runs);
   const leadsLengthRef = useRef(leads.length);
   const viewRef = useRef(view);
@@ -152,9 +206,9 @@ export default function App() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ url: targetUrl }),
       });
-      if (!res.ok) window.open(targetUrl, '_blank', 'noreferrer');
+      if (!res.ok) window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch {
-      window.open(targetUrl, '_blank', 'noreferrer');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -175,13 +229,21 @@ export default function App() {
       setLoadError(''); setRefreshedAt(new Date().toISOString());
     } catch (error) {
       if (generation !== loadGeneration.current) return;
-      if (error instanceof AuthRequiredError) setAuthRequired(true);
+      if (error instanceof LicenseRequiredError) { setLicenseRequired(error.license); setLicenseLocked(true); }
+      else if (error instanceof AuthRequiredError) setAuthRequired(true);
       else { const message = error instanceof Error ? error.message : 'خطا در دریافت اطلاعات'; setLoadError(message); setToast({ kind: 'error', text: message }); }
     } finally { if (generation === loadGeneration.current) setLoading(false); }
   };
 
+  useEffect(() => {
+    let alive = true;
+    void fetch('/api/license/status').then(r => r.ok ? r.json() : null).then((l: LicenseSnapshot | null) => { if (alive && l) setLicenseInfo(l); }).catch(() => {});
+    void fetch('/api/updates/status').then(r => r.ok ? r.json() : null).then((u: { available?: boolean; latestVersion?: string } | null) => { if (alive && u?.available && u.latestVersion) setUpdateBanner({ available: true, latestVersion: u.latestVersion }); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
   const refreshStatus = async () => {
-    const generation = ++loadGeneration.current;
+    const generation = ++statusGeneration.current;
     try {
       const [d, p, r, br] = await Promise.all([
         api<DashboardData>('/api/dashboard'),
@@ -189,24 +251,25 @@ export default function App() {
         api<Run[]>('/api/runs'),
         getDesktopBridgeStatus(),
       ]);
-      if (generation !== loadGeneration.current) return;
+      if (generation !== statusGeneration.current) return;
       setDashboard(d); setProjects(p); setRuns(r);
       if (br) setBridgeStatus(br);
       setLoadError(''); setRefreshedAt(new Date().toISOString());
       if (d.stats.totalLeads !== leadsLengthRef.current && (viewRef.current === 'leads' || viewRef.current === 'analytics')) {
         const l = await api<Lead[]>('/api/leads?limit=100000');
-        if (generation === loadGeneration.current) setLeads(l);
+        if (generation === statusGeneration.current) setLeads(l);
       }
     } catch (error) {
-      if (generation !== loadGeneration.current) return;
-      if (error instanceof AuthRequiredError) setAuthRequired(true);
+      if (generation !== statusGeneration.current) return;
+      if (error instanceof LicenseRequiredError) { setLicenseRequired(error.license); setLicenseLocked(true); }
+      else if (error instanceof AuthRequiredError) setAuthRequired(true);
       else { const message = error instanceof Error ? error.message : 'خطا در دریافت اطلاعات'; setLoadError(message); }
     }
   };
 
   useEffect(() => { void loadAll(); }, []);
   useEffect(() => {
-    if (authRequired) return;
+    if (authRequired || licenseLocked) return;
     const refresh = () => { if (document.visibilityState === 'visible') void refreshStatus(); };
     let timerId = 0;
     const schedule = () => {
@@ -216,9 +279,9 @@ export default function App() {
     schedule();
     window.addEventListener('focus', refresh);
     return () => { window.clearTimeout(timerId); window.removeEventListener('focus', refresh); };
-  }, [authRequired]);
+  }, [authRequired, licenseLocked]);
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toast.kind === 'error') return;
     const timer = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(timer);
   }, [toast]);
@@ -246,7 +309,10 @@ export default function App() {
       await api(`/api/leads/${lead.id}`, { method: 'PATCH', body: JSON.stringify({ status, ...(note !== undefined ? { note } : {}) }) });
       setLeads((items) => items.map((item) => item.id === lead.id ? { ...item, status, ...(note !== undefined ? { note } : {}) } : item));
       setToast({ kind: 'ok', text: 'اطلاعات سرنخ ذخیره شد.' });
-    } catch (error) { setToast({ kind: 'error', text: error instanceof Error ? error.message : 'خطا در ذخیره' }); }
+    } catch (error) {
+      setToast({ kind: 'error', text: error instanceof Error ? error.message : 'خطا در ذخیره' });
+      throw error;
+    }
   };
 
   const launchCampaign = async (topic: string, city = 'کل ایران', selectedSources?: BuiltInSourceId[], navigate = true) => {
@@ -276,7 +342,14 @@ export default function App() {
     }
   };
 
-  const handleNavigate = (next: View) => { setView(next); setSidebarOpen(false); if (next === 'leads' || next === 'analytics') void loadAll(true); };
+  const clearPreselectedOutreach = useCallback(() => setPreselectedOutreach([]), []);
+  const handleNavigate = (next: View) => {
+    setView(next);
+    setSidebarOpen(false);
+    try { if (window.location.hash !== `#/${next}`) window.location.hash = `#/${next}`; } catch { /* ignore */ }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (next === 'leads' || next === 'analytics') void loadAll(true);
+  };
 
   const login = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -291,9 +364,31 @@ export default function App() {
   };
 
   const logout = async () => {
-    await api('/api/auth/logout', { method: 'POST', body: '{}' });
-    setDashboard(null); setLeads([]); setProjects([]); setRuns([]); setCampaigns([]); setAuthRequired(true);
+    try {
+      await api('/api/auth/logout', { method: 'POST', body: '{}' });
+    } catch { /* ignore network errors during logout */ } finally {
+      setDashboard(null); setLeads([]); setProjects([]); setRuns([]); setCampaigns([]);
+      setLicenseInfo(null); setPreselectedOutreach([]); setSelectedCampaignId(null);
+      setGlobalSearch(''); setModalOpen(false); setTopicModalOpen(false); setCmdOpen(false);
+      try { localStorage.removeItem('lead_radar_recent_searches'); } catch { /* ignore */ }
+      setAuthRequired(true);
+    }
   };
+
+  const sendLeadsToOutreach = (items: Lead[]) => {
+    const valid = items
+      .map(lead => ({ lead, mobile: normalizeIranMobile(lead.phone) }))
+      .filter((entry): entry is { lead: Lead; mobile: string } => Boolean(entry.mobile))
+      .map(({ lead, mobile }) => ({ leadId: lead.id, phone: mobile, title: lead.title, city: lead.city, category: lead.category, source: lead.source }));
+    if (!valid.length) {
+      setToast({ kind: 'error', text: 'هیچ شماره موبایل معتبری (09...) در موارد انتخاب‌شده وجود ندارد.' });
+      return;
+    }
+    setPreselectedOutreach(valid);
+    setView('outreach');
+  };
+
+  if (licenseLocked) return <LicenseGateScreen initialLicense={licenseRequired} onActivated={() => { setLicenseLocked(false); setLicenseRequired(null); void loadAll(); }} />;
 
   if (authRequired) return <main className="login-page"><form className="login-card" onSubmit={login}>
     <div className="brand-mark"><Radar size={29} /></div><h1>ورود به رادار لید</h1>
@@ -329,7 +424,7 @@ export default function App() {
               <i className="bridge-dot" />
               <div>
                 <b>{bridgeStatus?.connected ? 'مرورگر Chrome متصل' : 'در انتظار اتصال Chrome'}</b>
-                <span>{bridgeStatus?.connected ? `افزونه v${bridgeStatus.version || '3.8.0'} · پل زنده` : 'Chrome دارای افزونه را باز کن'}</span>
+                <span>{bridgeStatus?.connected ? <>افزونه <bdi dir="ltr">v{bridgeStatus.version || APP_VERSION}</bdi> · پل زنده</> : 'Chrome دارای افزونه را باز کن'}</span>
               </div>
             </div>
             <div className="chrome-bridge-links">
@@ -338,7 +433,7 @@ export default function App() {
               <a href="chrome://extensions/" onClick={(e) => { e.preventDefault(); void openChromeUrl('chrome://extensions/'); }}>افزونه</a>
             </div>
           </div>
-          <div className="compliance-mini"><Database size={18} /><div><b>نسخهٔ دسکتاپ ۳.۸</b><span>میزکار محلی + پل زندهٔ Chrome</span></div></div>
+          <div className="compliance-mini"><Database size={18} /><div><b>نسخهٔ پرو <bdi dir="ltr">{APP_VERSION}</bdi></b><span>{licenseInfo?.valid ? (licenseInfo.enforced ? `لایسنس ${licenseInfo.plan.toUpperCase()} فعال` : 'میزکار محلی + پیام‌رسان') : 'در انتظار فعال‌سازی'}</span></div></div>
           <button className="help-link" onClick={() => void logout()}><ShieldCheck size={18} /> خروج از پنل</button>
           <button className="help-link" onClick={() => handleNavigate('settings')}><CircleHelp size={18} /> راهنمای شروع سریع</button>
         </div>
@@ -348,8 +443,14 @@ export default function App() {
       <main className="main-area">
         <header className="topbar">
           <button className="icon-btn mobile-menu" aria-label="بازکردن منو" onClick={() => setSidebarOpen(true)}><Menu size={21} /></button>
-          <form className="searchbox" role="search" onSubmit={event => { event.preventDefault(); handleNavigate('leads'); }}><Search size={19} /><input aria-label="جستجو در بانک سرنخ‌های عمومی" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="جستجو در بانک؛ عنوان، شماره یا شهر…" />{globalSearch && <button type="button" className="search-clear" aria-label="پاک‌کردن جستجو" onClick={() => setGlobalSearch('')}><X size={16}/></button>}</form>
+          <form className="searchbox" role="search" onSubmit={event => { event.preventDefault(); handleNavigate('leads'); }}><Search size={19} /><input aria-label="جستجو در بانک سرنخ‌های عمومی" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="جستجو در بانک؛ عنوان، شماره یا شهر…" />{globalSearch ? <button type="button" className="search-clear" aria-label="پاک‌کردن جستجو" onClick={() => setGlobalSearch('')}><X size={16}/></button> : <kbd className="search-kbd" dir="ltr">Ctrl K</kbd>}</form>
           <div className="topbar-actions">
+            {updateBanner?.available && (
+              <button type="button" className="update-ready-pill" onClick={() => handleNavigate('settings')} title="نسخه جدید آماده نصب است">
+                <DownloadCloud size={14} />
+                <span>آپدیت <bdi dir="ltr">v{updateBanner.latestVersion}</bdi></span>
+              </button>
+            )}
             <button type="button" className="rate-pill-btn" onClick={() => handleNavigate('ratelimit')} title="مدیریت سرعت و ریت‌لیمیت">
               <Sliders size={14} />
               <span>{rateLimit ? `${faNumber(Math.round(rateLimit.browserIntervalMs / 1000))}ث · ${faNumber(rateLimit.hourlyBrowserLimit)}/س` : 'ریت‌لیمیت'}</span>
@@ -366,46 +467,259 @@ export default function App() {
           <ExtensionSetup/>
           {dashboard && loadError && <div className="stale-data-warning" role="alert"><AlertTriangle size={19}/><span>اطلاعات فعلی مربوط به آخرین اتصال موفق است. {loadError}</span><button className="ghost-button" onClick={()=>void loadAll(true)}>تلاش دوباره</button></div>}
           <div className="workspace-utilities"><span className="workspace-breadcrumb">فضای کاری <span>/</span> <b>{navItems.find(item=>item.id===view)?.label}</b></span><CombinedExportControl/></div>
-          {loading && !dashboard ? <LoadingState /> : !dashboard ? <section className="panel app-load-error" role="alert"><AlertTriangle size={30}/><h1>ارتباط با سرویس محلی برقرار نشد</h1><p>{loadError || 'سرویس را اجرا کن و دوباره تلاش کن.'}</p><button className="primary-button" onClick={() => void loadAll()}><RefreshCw size={17}/> تلاش دوباره</button></section> : <>
+          {loading && !dashboard ? <LoadingState /> : !dashboard ? <section className="panel app-load-error" role="alert"><AlertTriangle size={30}/><h1>ارتباط با سرویس محلی برقرار نشد</h1><p>{loadError || 'سرویس را اجرا کن و دوباره تلاش کن.'}</p><button className="primary-button" onClick={() => void loadAll()}><RefreshCw size={17}/> تلاش دوباره</button></section> : <ErrorBoundary key={view} label={navItems.find(item => item.id === view)?.label}>
             {view === 'dashboard' && <RadarWorkspace publicLeads={filteredLeads} campaignId={selectedCampaignId} onPublicSearch={(topic,city)=>launchCampaign(topic,city,['iran-tejarat','niyazban'],false)} onChanged={()=>void loadAll(true)}/>}
             {view === 'business' && <BusinessContactsView />}
-            {view === 'analytics' && <Overview data={dashboard} leads={leads} onSearch={()=>handleNavigate('dashboard')} onLeads={()=>handleNavigate('leads')} onRuns={()=>handleNavigate('runs')} onAds={()=>handleNavigate('captured')}/>}
-            {view === 'projects' && <CampaignsView campaigns={campaigns} projects={projects} onNew={() => setTopicModalOpen(true)} onAdvanced={() => setModalOpen(true)} onRetry={retryCampaign} onRunProject={runProject} onResults={(campaign) => { setSelectedCampaignId(campaign.id); setView('leads'); }} />}
-            {view === 'leads' && <LeadsView leads={filteredLeads} projects={projects} campaigns={campaigns} selectedCampaignId={selectedCampaignId} onCampaignChange={setSelectedCampaignId} onUpdate={updateLead} onChanged={()=>void loadAll(true)} onClearSearch={()=>setGlobalSearch('')} globalSearch={globalSearch} onToast={(kind, text) => setToast({ kind, text })} />}
+            {view === 'analytics' && <Overview data={dashboard} leads={leads} onSearch={()=>handleNavigate('dashboard')} onLeads={()=>handleNavigate('leads')} onRuns={()=>handleNavigate('runs')} onAds={()=>handleNavigate('captured')} onOutreach={()=>handleNavigate('outreach')} onSendLead={(lead)=>sendLeadsToOutreach([lead])}/>}
+            {view === 'projects' && <CampaignsView campaigns={campaigns} projects={projects} onNew={() => setTopicModalOpen(true)} onAdvanced={() => setModalOpen(true)} onRetry={retryCampaign} onRunProject={runProject} onResults={(campaign) => { setSelectedCampaignId(campaign.id); handleNavigate('leads'); }} />}
+            {view === 'leads' && <LeadsView leads={filteredLeads} projects={projects} campaigns={campaigns} selectedCampaignId={selectedCampaignId} onCampaignChange={setSelectedCampaignId} onUpdate={updateLead} onChanged={()=>void loadAll(true)} onClearSearch={()=>setGlobalSearch('')} globalSearch={globalSearch} onToast={(kind, text) => setToast({ kind, text })} onSendToOutreach={sendLeadsToOutreach} />}
             {view === 'captured' && <CloudCaptureView />}
+            {view === 'outreach' && <OutreachView leads={leads} preselectedRecipients={preselectedOutreach} onClearPreselected={clearPreselectedOutreach} onToast={(kind, text)=>setToast({kind, text})} onLeadsUpdated={()=>void loadAll(true)}/>}
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
             {view === 'exports' && <ExportsView leads={leads} projects={projects} />}
-            {view === 'settings' && <><DesktopUpdateControl/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
-          </>}
+            {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
+          </ErrorBoundary>}
         </section>
       </main>
 
-      {cmdOpen && <CommandPalette query={cmdQuery} onQuery={setCmdQuery} onClose={() => setCmdOpen(false)} onNavigate={v => { setCmdOpen(false); handleNavigate(v); }} onNewTopic={() => { setCmdOpen(false); setTopicModalOpen(true); }} onToggleTheme={() => { toggleTheme(); setCmdOpen(false); }} />}
-      {modalOpen && <NewProjectModal onClose={() => setModalOpen(false)} onCreated={async () => { setModalOpen(false); await loadAll(true); setToast({ kind: 'ok', text: 'پروژه با موفقیت ساخته شد.' }); setView('projects'); }} />}
+      <nav className="mobile-bottom-nav" aria-label="ناوبری سریع موبایل">
+        {([['analytics', 'نمای کلی', LayoutDashboard], ['dashboard', 'جست‌وجو', Radar], ['leads', 'سرنخ‌ها', Users], ['outreach', 'پیام‌رسان', MessageCircle]] as const).map(([id, label, Icon]) => (
+          <button key={id} type="button" className={view === id ? 'active' : ''} aria-current={view === id ? 'page' : undefined} onClick={() => handleNavigate(id)}>
+            <Icon size={19} />
+            <span>{label}</span>
+          </button>
+        ))}
+        <button type="button" onClick={() => setSidebarOpen(true)} aria-label="همهٔ بخش‌ها">
+          <Menu size={19} />
+          <span>بیشتر</span>
+        </button>
+      </nav>
+
+      {cmdOpen && <CommandPalette query={cmdQuery} onQuery={setCmdQuery} onClose={() => setCmdOpen(false)} onNavigate={v => { setCmdOpen(false); handleNavigate(v); }} onNewTopic={() => { setCmdOpen(false); setTopicModalOpen(true); }} onToggleTheme={() => { toggleTheme(); setCmdOpen(false); }} onToast={(kind, text) => setToast({ kind, text })} />}
+      {modalOpen && <NewProjectModal onClose={() => setModalOpen(false)} onCreated={async () => { setModalOpen(false); await loadAll(true); setToast({ kind: 'ok', text: 'پروژه با موفقیت ساخته شد.' }); handleNavigate('projects'); }} />}
       {topicModalOpen && <TopicCampaignModal sources={sources} onClose={() => setTopicModalOpen(false)} onAdvanced={() => { setTopicModalOpen(false); setModalOpen(true); }} onLaunch={launchCampaign} />}
-      {toast && <div className={`toast ${toast.kind}`}><span>{toast.kind === 'ok' ? <Check size={18} /> : <AlertTriangle size={18} />}</span>{toast.text}</div>}
+      {toast && <div className={`toast ${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'} aria-live="polite"><span>{toast.kind === 'ok' ? <Check size={18} /> : <AlertTriangle size={18} />}</span><p>{toast.text}</p><button type="button" className="toast-dismiss" aria-label="بستن پیام" onClick={() => setToast(null)}><X size={15}/></button></div>}
     </div>
   );
 }
 
-function CommandPalette({ query, onQuery, onClose, onNavigate, onNewTopic, onToggleTheme }: {
-  query: string; onQuery: (q: string) => void; onClose: () => void; onNavigate: (v: View) => void; onNewTopic: () => void; onToggleTheme: () => void;
+function CommandPalette({ query, onQuery, onClose, onNavigate, onNewTopic, onToggleTheme, onToast }: {
+  query: string; onQuery: (q: string) => void; onClose: () => void; onNavigate: (v: View) => void; onNewTopic: () => void; onToggleTheme: () => void; onToast: (kind: 'ok' | 'error', text: string) => void;
 }) {
-  const actions = [
+  const [activeIndex, setActiveIndex] = useState(0);
+  const actions = useMemo(() => [
     ...navItems.map(item => ({ id: item.id, label: `رفتن به: ${item.label}`, hint: 'صفحه', run: () => onNavigate(item.id) })),
     { id: 'topic', label: 'شروع پویش موضوعی جدید', hint: 'عملیات', run: onNewTopic },
     { id: 'theme', label: 'تغییر تم روشن / تاریک', hint: 'ظاهر', run: onToggleTheme },
-    { id: 'export', label: 'دانلود اکسل کامل با خلاصه گزارش', hint: 'خروجی', run: () => { window.location.href = '/api/export/all.xlsx'; onClose(); } },
-  ];
+    {
+      id: 'export',
+      label: 'دانلود اکسل کامل با خلاصه گزارش',
+      hint: 'خروجی',
+      run: async () => {
+        onClose();
+        try {
+          const res = await fetch('/api/export/all.xlsx?includeSummary=1');
+          if (!res.ok) throw new Error('دریافت فایل اکسل ممکن نشد.');
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `lead-radar-all-${new Date().toISOString().slice(0, 10)}.xlsx`;
+          document.body.append(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+          onToast('ok', 'فایل اکسل کامل آماده دانلود شد.');
+        } catch (err) {
+          onToast('error', err instanceof Error ? err.message : 'خروجی اکسل ناموفق بود.');
+        }
+      },
+    },
+  ], [onNavigate, onNewTopic, onToggleTheme, onClose, onToast]);
   const terms = bankSearchText(query).split(' ').filter(Boolean);
   const filtered = actions.filter(a => terms.every(t => bankSearchText(`${a.label} ${a.hint}`).includes(t)));
+  useEffect(() => { setActiveIndex(0); }, [query]);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIndex(i => Math.min(filtered.length - 1, i + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIndex(i => Math.max(0, i - 1)); }
+    else if (e.key === 'Enter' && filtered[activeIndex]) { e.preventDefault(); void filtered[activeIndex]!.run(); }
+  };
   return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
     <div className="modal cmd-palette" role="dialog" aria-modal="true" aria-label="فرمان سریع">
-      <div className="cmd-search"><Search size={18}/><input autoFocus value={query} onChange={e => onQuery(e.target.value)} placeholder="جست‌وجوی بخش یا دستور سریع…" /><button type="button" onClick={onClose} aria-label="بستن"><X size={18}/></button></div>
-      <div className="cmd-list">{filtered.length ? filtered.map(item => <button type="button" key={item.id} className="cmd-item" onClick={item.run}><span>{item.label}</span><small>{item.hint}</small></button>) : <p className="cmd-empty">موردی یافت نشد</p>}</div>
+      <div className="cmd-search"><Search size={18}/><input autoFocus value={query} onKeyDown={onKeyDown} onChange={e => onQuery(e.target.value)} placeholder="جست‌وجوی بخش یا دستور سریع…" /><button type="button" onClick={onClose} aria-label="بستن"><X size={18}/></button></div>
+      <div className="cmd-list" role="listbox">{filtered.length ? filtered.map((item, idx) => <button type="button" role="option" aria-selected={idx === activeIndex} key={item.id} className={`cmd-item ${idx === activeIndex ? 'is-active' : ''}`} onMouseEnter={() => setActiveIndex(idx)} onClick={() => void item.run()}><span>{item.label}</span><small>{item.hint}</small></button>) : <p className="cmd-empty">موردی یافت نشد</p>}</div>
+      <div className="cmd-footer"><span>↑↓ حرکت</span><span>Enter اجرا</span><span>Esc بستن</span></div>
     </div>
   </div>;
+}
+
+function AgentApiCard({ onToast }: { onToast: (kind: 'ok' | 'error', text: string) => void }) {
+  const [status, setStatus] = useState<{ configured: boolean; hint: string }>({ configured: false, hint: '' });
+  const [freshKey, setFreshKey] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [relay, setRelay] = useState<{ enabled: boolean; cloudUrl: string; cloudApiKey: string; connected: boolean; lastSyncAt: string | null; lastError: string; executedCount: number } | null>(null);
+  const [relayKeyInput, setRelayKeyInput] = useState('');
+  const [relayUrlInput, setRelayUrlInput] = useState('https://lead-radar-jade.vercel.app');
+
+  const [tunnel, setTunnel] = useState<{ running: boolean; starting: boolean; url: string; error: string }>({ running: false, starting: false, url: '', error: '' });
+
+  const refreshCloud = useCallback(async () => {
+    try {
+      const [k, r, t] = await Promise.all([
+        api<{ configured: boolean; hint: string }>('/api/v1/key'),
+        api<{ enabled: boolean; cloudUrl: string; cloudApiKey: string; connected: boolean; lastSyncAt: string | null; lastError: string; executedCount: number }>('/api/v1/cloud-relay'),
+        api<{ running: boolean; starting: boolean; url: string; error: string }>('/api/v1/tunnel/status'),
+      ]);
+      setStatus(k);
+      setRelay(r);
+      if (r.cloudUrl) setRelayUrlInput(curr => curr || r.cloudUrl);
+      setTunnel(t);
+    } catch { /* ignore */ }
+  }, []);
+
+  useSmartPoll(refreshCloud, 5000);
+
+  const rotate = async () => {
+    setBusy(true);
+    try {
+      const res = await api<{ apiKey: string; hint: string }>('/api/v1/key/rotate', { method: 'POST', body: '{}' });
+      setFreshKey(res.apiKey);
+      setStatus({ configured: true, hint: res.hint });
+      onToast('ok', 'کلید جدید API ایجنت ساخته شد؛ همین حالا کپی کنید.');
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'ساخت کلید ممکن نشد.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disableKey = async () => {
+    setBusy(true);
+    try {
+      await api('/api/v1/key', { method: 'DELETE' });
+      setFreshKey('');
+      setStatus({ configured: false, hint: '' });
+      onToast('ok', 'کلید API ایجنت حذف شد.');
+    } catch { /* ignore */ } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveRelay = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      const next = await api<typeof relay>('/api/v1/cloud-relay', {
+        method: 'POST',
+        body: JSON.stringify({
+          enabled,
+          cloudUrl: relayUrlInput,
+          ...(relayKeyInput.trim() ? { cloudApiKey: relayKeyInput.trim() } : {}),
+        }),
+      });
+      setRelay(next);
+      setRelayKeyInput('');
+      onToast('ok', enabled ? 'همگام‌سازی ابری با Vercel فعال شد.' : 'همگام‌سازی ابری متوقف شد.');
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'ذخیره تنظیمات ابری ممکن نشد.');
+    } finally { setBusy(false); }
+  };
+
+  const toggleTunnel = async () => {
+    setBusy(true);
+    try {
+      if (tunnel.running) {
+        const res = await api<typeof tunnel>('/api/v1/tunnel/stop', { method: 'POST', body: '{}' });
+        setTunnel(res);
+        onToast('ok', 'تونل مستقیم HTTPS بسته شد.');
+      } else {
+        onToast('ok', 'در حال راه‌اندازی تونل Cloudflare (ممکن است بار اول دانلود شود)…');
+        const res = await api<typeof tunnel & { generatedApiKey?: string }>('/api/v1/tunnel/start', { method: 'POST', body: '{}' });
+        setTunnel(res);
+        if (res.generatedApiKey) {
+          setFreshKey(res.generatedApiKey);
+          setStatus({ configured: true, hint: 'جدید' });
+        }
+        onToast('ok', 'تونل مستقیم HTTPS آماده شد!');
+      }
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'راه‌اندازی تونل ممکن نشد.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel places-key-card" aria-label="اتصال ایجنت و API کامل">
+      <div className="places-key-head">
+        <div className="rate-limit-icon"><Command size={20} /></div>
+        <div>
+          <h3>API فول‌امکانات و اتصال به هوش مصنوعی ابری (میوز / متا)</h3>
+          <p>از طریق آدرس دائمی <b>Vercel</b> یا تونل مستقیم <b>HTTPS</b>، هر ایجنت ابری می‌تواند به رادار متصل شود.</p>
+        </div>
+        <span className={`status-pill ${relay?.connected || tunnel.running ? 'completed' : ''}`}>
+          {relay?.connected ? 'متصل به Vercel' : tunnel.running ? 'تونل HTTPS فعال' : status.configured ? `کلید فعال` : 'آماده اتصال'}
+        </span>
+      </div>
+
+      {/* Method 1: Vercel Cloud Relay */}
+      <div className="hwid-box">
+        <div className="hwid-box-head">
+          <span>روش ۱ (پیشنهادی): اتصال دائمی به سرور ابری Vercel (<code dir="ltr">{relayUrlInput}/api/openapi.json</code>)</span>
+          <span className={`status-pill ${relay?.connected ? 'completed' : ''}`}>
+            {relay?.connected ? `متصل · ${relay.executedCount} فرمان` : relay?.enabled ? (relay.lastError || 'در انتظار اتصال…') : 'خاموش'}
+          </span>
+        </div>
+        <div className="license-activate-form">
+          <input type="url" dir="ltr" value={relayUrlInput} onChange={e => setRelayUrlInput(e.target.value)} placeholder="https://lead-radar-jade.vercel.app" />
+          <input type="password" dir="ltr" value={relayKeyInput} onChange={e => setRelayKeyInput(e.target.value)} placeholder={relay?.cloudApiKey ? `کلید فعلی: ${relay.cloudApiKey}` : 'کلید ابری از پنل ادمین Vercel (lr_cloud_...)'} />
+          <button type="button" className="primary-button" disabled={busy} onClick={() => void saveRelay(true)}>اتصال و همگام‌سازی</button>
+          {relay?.enabled && <button type="button" className="ghost-button" disabled={busy} onClick={() => void saveRelay(false)}>توقف</button>}
+        </div>
+      </div>
+
+      {/* Method 2: Cloudflare HTTPS Tunnel */}
+      <div className="hwid-box">
+        <div className="hwid-box-head">
+          <span>روش ۲: تونل مستقیم HTTPS لحظه‌ای روی اینترنت (Cloudflare Tunnel)</span>
+          <button type="button" className={tunnel.running ? 'ghost-button danger-button' : 'ghost-button'} disabled={busy} onClick={() => void toggleTunnel()}>
+            {tunnel.running ? 'بستن تونل' : 'روشن کردن تونل HTTPS'}
+          </button>
+        </div>
+        {safeHttpUrl(tunnel.url) && (
+          <div className="hwid-copy-strip">
+            <span dir="ltr">{tunnel.url}/api/openapi.json</span>
+            <button type="button" className="ghost-button" onClick={() => void navigator.clipboard.writeText(`${tunnel.url}/api/openapi.json`).then(() => onToast('ok', 'لینک OpenAPI تونل کپی شد.')).catch(() => onToast('error', 'اجازهٔ کپی داده نشد.'))}>
+              <Copy size={14} /> کپی OpenAPI
+            </button>
+          </div>
+        )}
+      </div>
+
+      {freshKey && (
+        <div className="hwid-copy-strip">
+          <span dir="ltr">Bearer Key: {freshKey}</span>
+          <div className="bulk-actions-btns">
+            <button type="button" className="ghost-button" onClick={() => void navigator.clipboard.writeText(freshKey).then(() => onToast('ok', 'کلید API کپی شد.')).catch(() => onToast('error', 'اجازهٔ کپی داده نشد.'))}>
+              <Copy size={14} /> کپی کلید
+            </button>
+            <button type="button" className="text-button" onClick={() => setFreshKey('')}>مخفی کردن</button>
+          </div>
+        </div>
+      )}
+
+      <div className="page-actions">
+        <button type="button" className="ghost-button" disabled={busy} onClick={() => void rotate()}>
+          <KeyRound size={15} /> {status.configured ? 'تولید کلید محلی جدید' : 'ساخت کلید API محلی'}
+        </button>
+        {status.configured && (
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => void disableKey()}>حذف کلید محلی</button>
+        )}
+        <a className="ghost-button" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={15} /> OpenAPI JSON محلی
+        </a>
+      </div>
+    </section>
+  );
 }
 
 function GooglePlacesKeyCard({ onSaved }: { onSaved: (msg: string) => void }) {
@@ -451,7 +765,7 @@ function CampaignsView({ campaigns, projects, onNew, onAdvanced, onRetry, onRunP
       return <article className="campaign-card" key={campaign.id}>
         <div className="campaign-card-head"><div className="campaign-topic-icon">{active ? <LoaderCircle className="spin" size={24} /> : <Radar size={24} />}</div><div><span>پویش #{faNumber(campaign.id)}</span><h3>{campaign.topic}</h3></div><em className={`campaign-status ${campaign.status}`}>{statusLabel[campaign.status]}</em></div>
         <div className="campaign-sources">{campaign.sources.map((source) => <span className={`source-${source}`} key={source}><i />{sourceLabel[source]}</span>)}</div>
-        <div className="live-source-links"><b><Globe2 size={15} /> مشاهده سایت واقعی:</b>{sourceProjects.map((project) => <a href={project.targetUrl} target="_blank" rel="noreferrer" key={project.id}><span>{sourceLabel[project.source]}</span><small>{project.source === 'divar' || project.source === 'sheypoor' ? 'بررسی دستی در سایت اصلی' : 'داده عمومی · خزش مجاز'}</small><ExternalLink size={14} /></a>)}</div>
+        <div className="live-source-links"><b><Globe2 size={15} /> مشاهده سایت واقعی:</b>{sourceProjects.map((project) => { const pUrl = safeHttpUrl(project.targetUrl); return pUrl ? <a href={pUrl} target="_blank" rel="noopener noreferrer" key={project.id}><span>{sourceLabel[project.source]}</span><small>{project.source === 'divar' || project.source === 'sheypoor' ? 'بررسی دستی در سایت اصلی' : 'داده عمومی · خزش مجاز'}</small><ExternalLink size={14} /></a> : <span key={project.id}>{sourceLabel[project.source]}</span>; })}</div>
         <div className="campaign-metrics"><div><small>نتیجه تجمیعی</small><b>{faNumber(campaign.leadsFound)} <em>سرنخ</em></b></div><div><small>منابع ثبت‌شده</small><b>{faNumber(campaign.projectCount)} <em>سایت</em></b></div><div><small>محدوده</small><b>{campaign.city || 'کل ایران'}</b></div><div><small>زمان ساخت</small><b>{faDate(campaign.createdAt)}</b></div></div>
         <div className="campaign-progress"><div><span>{active ? 'در حال جمع‌آوری از همه منابع…' : 'پردازش منابع پایان یافت'}</span><b>{faNumber(campaign.progress)}٪</b></div><i><span style={{ width: `${campaign.progress}%` }} /></i></div>
         <div className="campaign-actions-row">{!active && <button className="ghost-button" onClick={() => onRetry(campaign)}><RefreshCw size={17} /> اجرای دوباره همه منابع</button>}<button className="ghost-button" onClick={() => onResults(campaign)}><Eye size={17} /> مشاهده همه نتایج</button><a className="primary-button" href={`/api/campaigns/${campaign.id}/export.csv`}><Download size={17} /> خروجی یکجای CSV</a></div>
@@ -473,18 +787,21 @@ function CampaignsView({ campaigns, projects, onNew, onAdvanced, onRetry, onRunP
   </>;
 }
 
-function LeadsView({ leads, campaigns, selectedCampaignId, onCampaignChange, onUpdate, onChanged, onClearSearch, globalSearch, onToast }: { leads: Lead[]; projects: Project[]; campaigns: Campaign[]; selectedCampaignId: number | null; onCampaignChange: (id: number | null) => void; onUpdate: (lead: Lead, status: Lead['status'], note?: string) => Promise<void>; onChanged: () => void; onClearSearch: () => void; globalSearch: string; onToast: (kind: 'ok' | 'error', text: string) => void }) {
+function LeadsView({ leads, campaigns, selectedCampaignId, onCampaignChange, onUpdate, onChanged, onClearSearch, globalSearch, onToast, onSendToOutreach }: { leads: Lead[]; projects: Project[]; campaigns: Campaign[]; selectedCampaignId: number | null; onCampaignChange: (id: number | null) => void; onUpdate: (lead: Lead, status: Lead['status'], note?: string) => Promise<void>; onChanged: () => void; onClearSearch: () => void; globalSearch: string; onToast: (kind: 'ok' | 'error', text: string) => void; onSendToOutreach: (items: Lead[]) => void }) {
   const initial: BankFilters = { search: '', source: '', city: '', category: '', status: '', phoneOnly: false, minScore: 0, sort: 'latest' };
   const [filters, setFilters] = useState<BankFilters>(initial);
+  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [inspecting, setInspecting] = useState<Lead | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [kanbanLimit, setKanbanLimit] = useState(35);
   const visible = useMemo(() => filterBankLeads(leads, filters), [leads, filters]);
   const pageCount = Math.max(1, Math.ceil(visible.length / 50));
   const activePage = Math.min(page, pageCount);
   const pageRows = visible.slice((activePage - 1) * 50, activePage * 50);
-  useEffect(() => { setPage(1); }, [filters, selectedCampaignId, globalSearch]);
+  useEffect(() => { setPage(1); setSelectedIds([]); setConfirmDelete(false); }, [filters, selectedCampaignId, globalSearch]);
   const options = (key: 'source' | 'city' | 'category') => Array.from(new Set(leads.map(lead => lead[key]).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fa'));
   const change = (key: keyof BankFilters, value: string | boolean | number) => setFilters(current => ({ ...current, [key]: value }));
   const reset = () => { setFilters(initial); onCampaignChange(null); onClearSearch(); };
@@ -509,19 +826,20 @@ function LeadsView({ leads, campaigns, selectedCampaignId, onCampaignChange, onU
     finally { setBulkBusy(false); }
   };
   const bulkDelete = async () => {
-    if (!selectedIds.length || !window.confirm(`آیا ${selectedIds.length} سرنخ انتخاب‌شده حذف شوند؟`)) return;
+    if (!selectedIds.length) return;
     setBulkBusy(true);
     try {
       const res = await api<{ changed: number }>('/api/leads/bulk-delete', { method: 'POST', body: JSON.stringify({ ids: selectedIds, confirm: true }) });
       onToast('ok', `${faNumber(res.changed)} سرنخ حذف شد.`);
       setSelectedIds([]);
+      setConfirmDelete(false);
       onChanged();
     } catch (e) { onToast('error', e instanceof Error ? e.message : 'حذف گروهی انجام نشد.'); }
     finally { setBulkBusy(false); }
   };
 
   return <>
-    <PageHead eyebrow="تماس‌های ثبت‌شده · روی دستگاه شما" title="بانک سرنخ‌ها" description="شمارهٔ کامل، نوع خط، منبع اصلی و یادداشت پیگیری در یک جا؛ این بانک از جزئیاتِ بدون شمارهٔ آگهی‌ها جداست." actions={<><button className="ghost-button" disabled={!visible.length} onClick={() => downloadVisible(visible)}><Download size={17} /> CSV همین نتایج</button><a className="primary-button" href={`/api/export.xlsx?${exportQuery}`}><FileSpreadsheet size={18}/> اکسل نتایج فیلترشده</a></>} />
+    <PageHead eyebrow="تماس‌های ثبت‌شده · روی دستگاه شما" title="بانک سرنخ‌ها" description="شمارهٔ کامل، نوع خط، منبع اصلی و یادداشت پیگیری در یک جا؛ این بانک از جزئیاتِ بدون شمارهٔ آگهی‌ها جداست." actions={<><div className="segmented-tabs" role="group" aria-label="حالت نمایش بانک"><button type="button" aria-pressed={viewMode === 'table'} onClick={() => setViewMode('table')}><Table2 size={15}/> جدول</button><button type="button" aria-pressed={viewMode === 'kanban'} onClick={() => setViewMode('kanban')}><Kanban size={15}/> کانبان CRM</button></div><button className="ghost-button" disabled={!visible.length} onClick={() => downloadVisible(visible)}><Download size={17} /> CSV همین نتایج</button><a className="primary-button" href={`/api/export.xlsx?${exportQuery}`}><FileSpreadsheet size={18}/> اکسل نتایج فیلترشده</a></>} />
     <div className="bank-overview"><div><Phone size={19}/><span>شمارهٔ یکتا<b>{faNumber(phones)}</b></span></div><div><Database size={19}/><span>نتیجهٔ نمایش‌داده‌شده<b>{faNumber(visible.length)}</b></span></div><div><BadgeCheckIcon count={visible.filter(lead => lead.status === 'qualified').length}/></div></div>
     <section className="panel bank-filter-panel" aria-label="فیلتر بانک سرنخ‌ها"><div className="bank-filter-heading"><strong><ListFilter size={18}/> جستجو و فیلتر</strong>{hasFilters && <button className="text-button" onClick={reset}><X size={15}/> پاک‌کردن فیلترها</button>}</div>
       <div className="bank-filter-grid"><label className="bank-search"><span>عنوان، شماره، یادداشت یا دسته</span><div><Search size={17}/><input value={filters.search} onChange={event => change('search', event.target.value)} placeholder="مثلاً کیف تهران یا ۰۹۱۲…"/></div></label>
@@ -538,15 +856,69 @@ function LeadsView({ leads, campaigns, selectedCampaignId, onCampaignChange, onU
       <div className="bulk-action-bar panel" role="region" aria-label="عملیات گروهی">
         <span><b>{faNumber(selectedIds.length)}</b> سرنخ انتخاب شده</span>
         <div className="bulk-actions-btns">
+          <button type="button" className="primary-button" disabled={bulkBusy} onClick={() => onSendToOutreach(leads.filter(l => selectedIds.includes(l.id)))}><Send size={14}/> ارسال پیام گروهی</button>
           <button type="button" className="ghost-button" disabled={bulkBusy} onClick={() => void bulkStatus('qualified')}>علامت‌گذاری باارزش</button>
           <button type="button" className="ghost-button" disabled={bulkBusy} onClick={() => void bulkStatus('contacted')}>پیگیری‌شده</button>
           <button type="button" className="ghost-button" disabled={bulkBusy} onClick={() => downloadVisible(leads.filter(l => selectedIds.includes(l.id)))}>CSV انتخاب‌شده‌ها</button>
-          <button type="button" className="ghost-button danger-button" disabled={bulkBusy} onClick={() => void bulkDelete()}><Trash2 size={14}/> حذف</button>
-          <button type="button" className="text-button" onClick={() => setSelectedIds([])}>انصراف</button>
+          {confirmDelete ? (
+            <>
+              <button type="button" className="ghost-button danger-button" disabled={bulkBusy} onClick={() => void bulkDelete()}><Trash2 size={14}/> تأیید حذف {faNumber(selectedIds.length)} مورد</button>
+              <button type="button" className="text-button" onClick={() => setConfirmDelete(false)}>لغو</button>
+            </>
+          ) : (
+            <button type="button" className="ghost-button danger-button" disabled={bulkBusy} onClick={() => setConfirmDelete(true)}><Trash2 size={14}/> حذف</button>
+          )}
+          <button type="button" className="text-button" onClick={() => { setSelectedIds([]); setConfirmDelete(false); }}>انصراف</button>
         </div>
       </div>
     )}
-    <section className="panel table-panel bank-table-panel">{visible.length ? <><LeadsTable leads={pageRows} selectedIds={selectedIds} onToggleId={id => setSelectedIds(curr => curr.includes(id) ? curr.filter(x => x !== id) : [...curr, id])} onToggleAll={() => { const ids = pageRows.map(r => r.id); const all = ids.every(id => selectedIds.includes(id)); setSelectedIds(curr => all ? curr.filter(id => !ids.includes(id)) : [...new Set([...curr, ...ids])]); }} onInspect={setInspecting} onUpdate={(lead, status) => void onUpdate(lead, status)} /><div className="bank-pagination"><span>صفحهٔ {faNumber(activePage)} از {faNumber(pageCount)} · حداکثر ۵۰ ردیف در صفحه</span><div><button className="ghost-button" disabled={activePage <= 1} onClick={() => setPage(activePage - 1)}>قبلی</button><button className="ghost-button" disabled={activePage >= pageCount} onClick={() => setPage(activePage + 1)}>بعدی</button></div></div></> : <EmptyState icon={Search} title={hasFilters ? 'نتیجه‌ای با این فیلترها پیدا نشد' : 'بانک تماس هنوز خالی است'} text={hasFilters ? 'فیلترها را تغییر بده یا پاک کن؛ داده‌های قبلی حذف نشده‌اند.' : 'از رادار یا کسب‌وکارهای نقشه شروع کن. فقط شمارهٔ واقعیِ ثبت‌شده اینجا نشان داده می‌شود.'} action={hasFilters ? 'پاک‌کردن فیلترها' : undefined} onAction={reset}/>}</section>
+    {viewMode === 'kanban' ? (
+      <section className="kanban-board" aria-label="بورد کانبان سرنخ‌ها">
+        {(['new', 'qualified', 'contacted', 'excluded'] as const).map(colStatus => {
+          const colLeads = visible.filter(l => l.status === colStatus);
+          return (
+            <div className={`kanban-col status-${colStatus}`} key={colStatus}>
+              <header className="kanban-col-head">
+                <strong>{statusLabel[colStatus]}</strong>
+                <span>{faNumber(colLeads.length)}</span>
+              </header>
+              <div className="kanban-cards">
+                {colLeads.slice(0, kanbanLimit).map(lead => {
+                  const mobile = normalizeIranMobile(lead.phone);
+                  const telHref = safeTelHref(lead.phone);
+                  return (
+                  <article className="kanban-card" key={lead.id}>
+                    <div className="kanban-card-top">
+                      <b title={lead.title}>{lead.title}</b>
+                      <span className="kanban-score">{faNumber(lead.score)}</span>
+                    </div>
+                    <small>{lead.city || '—'} · {sourceLabel[lead.source] ?? lead.source}</small>
+                    {lead.phone && (telHref ? <a href={telHref} dir="ltr" className="kanban-phone">{lead.phone}</a> : <span dir="ltr" className="kanban-phone">{lead.phone}</span>)}
+                    {lead.note && <p className="kanban-note">{lead.note}</p>}
+                    <div className="kanban-card-actions">
+                      <select aria-label={`وضعیت ${lead.title}`} value={lead.status} onChange={e => void onUpdate(lead, e.target.value as Lead['status'])}>
+                        <option value="new">جدید</option><option value="qualified">باارزش</option><option value="contacted">پیگیری‌شده</option><option value="excluded">کنارگذاشته</option>
+                      </select>
+                      <button type="button" className="icon-btn mini-btn" title="جزئیات" onClick={() => setInspecting(lead)}><Eye size={13}/></button>
+                      {mobile && <button type="button" className="icon-btn mini-btn" title="ارسال پیام در پیام‌رسان" onClick={() => onSendToOutreach([lead])}><Send size={13}/></button>}
+                    </div>
+                  </article>
+                  );
+                })}
+                {colLeads.length > kanbanLimit && (
+                  <button type="button" className="ghost-button kanban-more-btn" onClick={() => setKanbanLimit(curr => curr + 35)}>
+                    نمایش بیشتر ({faNumber(colLeads.length - kanbanLimit)} مورد باقی‌مانده)
+                  </button>
+                )}
+                {!colLeads.length && <p className="kanban-empty">خالی</p>}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+    ) : (
+      <section className="panel table-panel bank-table-panel">{visible.length ? <><LeadsTable leads={pageRows} selectedIds={selectedIds} onToggleId={id => setSelectedIds(curr => curr.includes(id) ? curr.filter(x => x !== id) : [...curr, id])} onToggleAll={() => { const ids = pageRows.map(r => r.id); const all = ids.every(id => selectedIds.includes(id)); setSelectedIds(curr => all ? curr.filter(id => !ids.includes(id)) : [...new Set([...curr, ...ids])]); }} onInspect={setInspecting} onUpdate={(lead, status) => void onUpdate(lead, status)} /><div className="bank-pagination"><span>صفحهٔ {faNumber(activePage)} از {faNumber(pageCount)} · حداکثر ۵۰ ردیف در صفحه</span><div><button className="ghost-button" disabled={activePage <= 1} onClick={() => setPage(activePage - 1)}>قبلی</button><button className="ghost-button" disabled={activePage >= pageCount} onClick={() => setPage(activePage + 1)}>بعدی</button></div></div></> : <EmptyState icon={Search} title={hasFilters ? 'نتیجه‌ای با این فیلترها پیدا نشد' : 'بانک تماس هنوز خالی است'} text={hasFilters ? 'فیلترها را تغییر بده یا پاک کن؛ داده‌های قبلی حذف نشده‌اند.' : 'از رادار یا کسب‌وکارهای نقشه شروع کن. فقط شمارهٔ واقعیِ ثبت‌شده اینجا نشان داده می‌شود.'} action={hasFilters ? 'پاک‌کردن فیلترها' : undefined} onAction={reset}/>}</section>
+    )}
     {inspecting && <LeadInspector lead={inspecting} onClose={() => setInspecting(null)} onSave={async (status, note) => { await onUpdate(inspecting, status, note); setInspecting(prev => prev ? { ...prev, status, note } : null); }} />}
     <LeadBankCleanup onChanged={onChanged}/>
   </>;
@@ -561,7 +933,16 @@ function LeadInspector({ lead, onClose, onSave }: { lead: Lead; onClose: () => v
   const [note, setNote] = useState(lead.note ?? '');
   const [saving, setSaving] = useState(false);
   const area = lead.phone ? iranPhoneAreaInfo(lead.phone) : null;
-  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+  const mobile = normalizeIranMobile(lead.phone);
+  const telHref = safeTelHref(lead.phone);
+  const srcHref = safeHttpUrl(lead.url);
+  const siteHref = safeHttpUrl(lead.website);
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !saving) onClose(); };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [onClose, saving]);
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && !saving && onClose()}>
     <div className="modal lead-inspector" role="dialog" aria-modal="true" aria-label={`جزئیات ${lead.title}`}>
       <div className="modal-head"><div><span><Users size={20}/></span><div><h2>{lead.title}</h2><p>{sourceLabel[lead.source] ?? lead.source} · {lead.city || 'شهر ثبت نشده'}</p></div></div><button type="button" onClick={onClose} aria-label="بستن"><X size={20}/></button></div>
       <div className="form-body">
@@ -576,15 +957,15 @@ function LeadInspector({ lead, onClose, onSave }: { lead: Lead; onClose: () => v
         {lead.coordinates && <div className="inspector-row"><Globe2 size={15}/> <span dir="ltr">{lead.coordinates}</span></div>}
         {lead.description && <div className="inspector-desc">{lead.description}</div>}
         <div className="inspector-links">
-          {lead.phone && <a className="ghost-button" href={`tel:${lead.phone}`}><Phone size={15}/> تماس</a>}
-          {lead.phone?.startsWith('09') && <a className="ghost-button whatsapp-link" href={`https://wa.me/98${lead.phone.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noreferrer">واتساپ <ExternalLink size={13}/></a>}
-          <a className="ghost-button" href={lead.url} target="_blank" rel="noreferrer">صفحه منبع <ExternalLink size={13}/></a>
-          {lead.website && <a className="ghost-button" href={lead.website} target="_blank" rel="noreferrer">وب‌سایت <ExternalLink size={13}/></a>}
+          {telHref && <a className="ghost-button" href={telHref}><Phone size={15}/> تماس</a>}
+          {mobile && <a className="ghost-button whatsapp-link" href={`https://wa.me/98${mobile.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noopener noreferrer">واتساپ <ExternalLink size={13}/></a>}
+          {srcHref && <a className="ghost-button" href={srcHref} target="_blank" rel="noopener noreferrer">صفحه منبع <ExternalLink size={13}/></a>}
+          {siteHref && <a className="ghost-button" href={siteHref} target="_blank" rel="noopener noreferrer">وب‌سایت <ExternalLink size={13}/></a>}
         </div>
         <label><span>وضعیت پیگیری</span><select value={status} onChange={e => setStatus(e.target.value as Lead['status'])}><option value="new">جدید</option><option value="qualified">باارزش</option><option value="contacted">پیگیری‌شده</option><option value="excluded">کنارگذاشته</option></select></label>
         <label><span>یادداشت پیگیری</span><textarea rows={3} value={note} onChange={e => setNote(e.target.value)} placeholder="نتیجه تماس، زمان پیگیری بعدی یا جزئیات سفارش…" /></label>
       </div>
-      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>بستن</button><button type="button" className="primary-button" disabled={saving} onClick={async () => { setSaving(true); try { await onSave(status, note); onClose(); } finally { setSaving(false); } }}>{saving ? 'در حال ذخیره…' : 'ذخیره تغییرات'}</button></div>
+      <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>بستن</button><button type="button" className="primary-button" disabled={saving} onClick={async () => { setSaving(true); try { await onSave(status, note); onClose(); } catch { /* keep modal open so user edits are preserved */ } finally { setSaving(false); } }}>{saving ? 'در حال ذخیره…' : 'ذخیره تغییرات'}</button></div>
     </div>
   </div>;
 }
@@ -600,14 +981,18 @@ function LeadsTable({ leads, compact = false, selectedIds = [], onToggleId, onTo
   if (!leads.length) return <EmptyMini text="هنوز سرنخی برای نمایش وجود ندارد." />;
   return <>{copyError && <div className="bank-inline-message" role="alert">{copyError}</div>}<span className="sr-only" role="status">{copied !== null ? 'شماره کپی شد.' : ''}</span><div className={`table-scroll ${compact ? '' : 'bank-responsive-table'}`}><table><thead><tr>{!compact && onToggleAll && <th className="check-col"><input type="checkbox" aria-label="انتخاب همه" checked={leads.length > 0 && leads.every(l => selectedIds.includes(l.id))} onChange={onToggleAll} /></th>}<th>کسب‌وکار / عنوان</th><th>شمارهٔ ثبت‌شده</th><th>موقعیت</th><th>منبع و زمان ثبت</th><th>امتیاز</th>{!compact && <th>پیگیری</th>}<th>مرجع</th></tr></thead><tbody>{leads.map(lead => {
     const area = lead.phone ? iranPhoneAreaInfo(lead.phone) : null;
+    const mobile = normalizeIranMobile(lead.phone);
+    const telHref = safeTelHref(lead.phone);
+    const srcHref = safeHttpUrl(lead.url);
+    const siteHref = safeHttpUrl(lead.website);
     return <tr key={lead.id} className={selectedIds.includes(lead.id) ? 'row-selected' : ''}>
       {!compact && onToggleId && <td className="check-col"><input type="checkbox" aria-label={`انتخاب ${lead.title}`} checked={selectedIds.includes(lead.id)} onChange={() => onToggleId(lead.id)} /></td>}
       <td data-label="عنوان"><div className="lead-title"><div>{lead.title.slice(0, 1)}</div><span><b title={lead.title}>{lead.title}</b><small>{lead.category || 'دسته ثبت نشده'}{lead.isBusiness && ' · کسب‌وکار'}{lead.rating ? ` · ★ ${lead.rating}` : ''}</small>{!compact && lead.address && <small className="lead-address" title={lead.address}>{lead.address}</small>}{!compact && lead.note && <small className="lead-note-preview">📝 {lead.note}</small>}</span></div></td>
-      <td data-label="شماره"><div className={`phone-cell ${lead.phone ? 'registered' : 'missing'}`}>{lead.phone ? <><a href={`tel:${lead.phone}`} dir="ltr">{lead.phone}</a><button onClick={() => void copyPhone(lead)} aria-label={`کپی شمارهٔ ${lead.title}`} title={copied === lead.id ? 'کپی شد' : 'کپی شماره'}>{copied === lead.id ? <Check size={16}/> : <Copy size={16}/>}</button>{lead.phone.startsWith('09') && <a href={`https://wa.me/98${lead.phone.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noreferrer" className="whatsapp-quick-link" title="گفتگو در واتساپ">واتساپ</a>}</> : <span>شماره ثبت نشده</span>}</div>{!compact && <small className="phone-provenance">{area ? `${area.label} · ` : ''}{lead.contactBasis === 'public-business' ? 'تماس عمومی کسب‌وکار' : lead.contactBasis === 'direct-consent' ? 'تماس دارای رضایت' : lead.phone ? 'منتشرشده در منبع عمومی' : 'فقط اطلاعات اولیه'}</small>}</td>
+      <td data-label="شماره"><div className={`phone-cell ${lead.phone ? 'registered' : 'missing'}`}>{lead.phone ? <>{telHref ? <a href={telHref} dir="ltr">{lead.phone}</a> : <span dir="ltr">{lead.phone}</span>}<button onClick={() => void copyPhone(lead)} aria-label={`کپی شمارهٔ ${lead.title}`} title={copied === lead.id ? 'کپی شد' : 'کپی شماره'}>{copied === lead.id ? <Check size={16}/> : <Copy size={16}/>}</button>{mobile && <a href={`https://wa.me/98${mobile.slice(1)}?text=${encodeURIComponent(`سلام وقت بخیر، درباره «${lead.title}» تماس گرفتم.`)}`} target="_blank" rel="noopener noreferrer" className="whatsapp-quick-link" title="گفتگو در واتساپ">واتساپ</a>}</> : <span>شماره ثبت نشده</span>}</div>{!compact && <small className="phone-provenance">{area ? `${area.label} · ` : ''}{lead.contactBasis === 'public-business' ? 'تماس عمومی کسب‌وکار' : lead.contactBasis === 'direct-consent' ? 'تماس دارای رضایت' : lead.phone ? 'منتشرشده در منبع عمومی' : 'فقط اطلاعات اولیه'}</small>}</td>
       <td data-label="شهر"><span className="lead-city">{lead.city || area?.city || 'شهر ثبت نشده'}</span></td><td data-label="منبع"><span className="source-badge">{sourceLabel[lead.source] ?? lead.source}</span>{!compact && <small className="lead-registered-at">{faDate(lead.verifiedAt || lead.discoveredAt)}</small>}</td>
       <td data-label="امتیاز"><div className="score"><span style={{ '--score': `${Math.max(0, Math.min(100, lead.score))}%` } as React.CSSProperties}><i /></span><b>{faNumber(lead.score)}</b></div></td>
       {!compact && <td data-label="پیگیری"><select aria-label={`وضعیت پیگیری ${lead.title}`} className={`status-select ${lead.status}`} value={lead.status} onChange={event => onUpdate?.(lead, event.target.value as Lead['status'])}><option value="new">جدید</option><option value="qualified">باارزش</option><option value="contacted">پیگیری‌شده</option><option value="excluded">کنارگذاشته</option></select></td>}
-      <td data-label="مرجع"><div className="ref-actions">{!compact && onInspect && <button type="button" className="text-button" onClick={() => onInspect(lead)}><Eye size={13}/> جزئیات</button>}<a className="source-view-link" href={lead.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> صفحهٔ اصلی</a>{!compact && lead.website && <a className="business-website" href={lead.website} target="_blank" rel="noreferrer">وب‌سایت <ArrowUpLeft size={12}/></a>}</div></td>
+      <td data-label="مرجع"><div className="ref-actions">{!compact && onInspect && <button type="button" className="text-button" onClick={() => onInspect(lead)}><Eye size={13}/> جزئیات</button>}{srcHref && <a className="source-view-link" href={srcHref} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> صفحهٔ اصلی</a>}{!compact && siteHref && <a className="business-website" href={siteHref} target="_blank" rel="noopener noreferrer">وب‌سایت <ArrowUpLeft size={12}/></a>}</div></td>
     </tr>;
   })}</tbody></table></div></>;
 }
@@ -692,7 +1077,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
     finally { setSaving(false); }
   };
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><form className="modal" onSubmit={submit}>
-    <div className="modal-head"><div><span><Radar size={21} /></span><div><h2>پروژه اسکن جدید</h2><p>لینک هدف و محدوده جستجو را مشخص کن.</p></div></div><button type="button" onClick={onClose}><X size={21} /></button></div>
+    <div className="modal-head"><div><span><Radar size={21} /></span><div><h2>پروژه اسکن جدید</h2><p>لینک هدف و محدوده جستجو را مشخص کن.</p></div></div><button type="button" aria-label="بستن پروژه جدید" onClick={onClose}><X size={21} /></button></div>
     <div className="form-body">
       {error && <div className="form-error"><AlertTriangle size={17} />{error}</div>}
       <label><span>نام پروژه <em>*</em></span><input required minLength={3} maxLength={100} value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="مثلاً: خدمات صنعتی تهران" /></label>

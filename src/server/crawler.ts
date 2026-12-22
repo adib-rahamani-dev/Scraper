@@ -69,6 +69,7 @@ async function safeFetch(url: URL, init: RequestInit, maxRedirects = 5): Promise
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
     if (!location) return response;
+    void response.body?.cancel().catch(() => {});
     const next = validatePublicUrl(new URL(location, current).toString());
     if (!isSameSite(next, root)) throw new Error('تغییر مسیر به دامنه دیگر مجاز نیست');
     current = next;
@@ -76,10 +77,58 @@ async function safeFetch(url: URL, init: RequestInit, maxRedirects = 5): Promise
   throw new Error('تعداد تغییر مسیر بیش از حد مجاز است');
 }
 
+async function readResponseTextBounded(response: Response, maxBytes: number, errorMessage: string): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error(errorMessage);
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(errorMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+}
+
+/** Linear-time wildcard matcher immune to catastrophic regex backtracking (ReDoS). */
 function pathMatchesRobots(rule: string, path: string): boolean {
   if (!rule) return false;
-  const escaped = rule.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\$$/, '$');
-  return new RegExp(`^${escaped}`).test(path);
+  const anchoredEnd = rule.endsWith('$');
+  const pattern = (anchoredEnd ? rule.slice(0, -1) : rule).replace(/\*+/g, '*');
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < path.length) {
+    if (pi < pattern.length && pattern[pi] === '*') {
+      starIdx = pi++;
+      matchIdx = si;
+    } else if (pi < pattern.length && pattern[pi] === path[si]) {
+      pi++;
+      si++;
+    } else if (starIdx >= 0) {
+      pi = starIdx + 1;
+      si = ++matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === '*') pi++;
+  if (anchoredEnd) return pi === pattern.length;
+  return pi === pattern.length;
 }
 
 async function robotsAllows(url: URL, signal: AbortSignal): Promise<boolean> {
@@ -89,17 +138,46 @@ async function robotsAllows(url: URL, signal: AbortSignal): Promise<boolean> {
     try {
       const response = await safeFetch(new URL(`${origin}/robots.txt`), { headers: { 'user-agent': userAgent }, signal });
       if (!response.ok && response.status !== 404) throw new Error(`HTTP ${response.status}`);
-      cached = { at: Date.now(), text: response.ok ? await response.text() : '' };
+      cached = { at: Date.now(), text: response.ok ? await readResponseTextBounded(response, 128_000, 'فایل robots.txt بیش از حد بزرگ است') : '' };
     } catch {
       throw new SourceAccessError('قوانین robots.txt منبع در دسترس نیست؛ خزش برای احتیاط متوقف شد');
     }
+    if (robotsCache.size > 200) {
+      const firstKey = robotsCache.keys().next().value;
+      if (firstKey) robotsCache.delete(firstKey);
+    }
     robotsCache.set(origin, cached);
   }
-  const groups = cached.text.split(/(?=^user-agent\s*:)/gim);
-  const applicable = groups.filter((group) => /user-agent\s*:\s*(?:\*|leadradar)/i.test(group));
+  // Parse RFC 9309 groups properly so multi-agent blocks apply cleanly
+  const lines = cached.text.split(/\r?\n/);
+  const rules: Array<{ allow: boolean; path: string }> = [];
+  let inApplicableGroup = false;
+  let sawRule = false;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const uaMatch = /^user-agent\s*:\s*(.+)$/i.exec(line);
+    if (uaMatch) {
+      if (sawRule) {
+        inApplicableGroup = false;
+        sawRule = false;
+      }
+      const agent = uaMatch[1]!.trim().toLowerCase();
+      if (agent === '*' || agent.includes('leadradar')) inApplicableGroup = true;
+      continue;
+    }
+    const ruleMatch = /^(allow|disallow)\s*:\s*(.*)$/i.exec(line);
+    if (ruleMatch && inApplicableGroup) {
+      sawRule = true;
+      const rulePath = ruleMatch[2]!.trim();
+      if (rulePath) rules.push({ allow: ruleMatch[1]!.toLowerCase() === 'allow', path: rulePath });
+    }
+  }
   const path = `${url.pathname}${url.search}`;
-  const rules = applicable.flatMap((group) => [...group.matchAll(/^\s*(allow|disallow)\s*:\s*(.*?)\s*$/gim)].map((match) => ({ allow: match[1]!.toLowerCase() === 'allow', path: match[2]! })));
-  const matches = rules.filter((rule) => pathMatchesRobots(rule.path, path)).sort((a, b) => b.path.length - a.path.length);
+  const matches = rules.filter((rule) => {
+    const prefix = rule.path.replace(/\*.*$/, '').replace(/\$$/, '');
+    return pathMatchesRobots(rule.path, path) || (!rule.path.includes('*') && !rule.path.endsWith('$') && path.startsWith(prefix));
+  }).sort((a, b) => b.path.length - a.path.length || (a.allow ? -1 : 1));
   return matches[0]?.allow ?? true;
 }
 
@@ -130,8 +208,7 @@ async function fetchHtml(url: URL, signal: AbortSignal, sourceId: string, runId:
     if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) throw new Error('صفحه HTML نیست');
     const declaredLength = Number(response.headers.get('content-length') ?? 0);
     if (declaredLength > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
-    const html = await response.text();
-    if (html.length > 2_500_000) throw new Error('حجم صفحه بیش از حد مجاز است');
+    const html = await readResponseTextBounded(response, 2_500_000, 'حجم صفحه بیش از حد مجاز است');
     const pageTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '';
     if (/(?:captcha|کپچا|ورود به حساب|تأیید هویت|login|sign in)/i.test(pageTitle)) {
       throw new SourceAccessError('صفحه ورود یا چالش امنیتی نمایش داده شد؛ اجرا متوقف شد');

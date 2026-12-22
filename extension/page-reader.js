@@ -2,7 +2,7 @@
   const clean = (v, max = 300) => String(v || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
   const labelText=v=>clean(v,100).replace(/[\u064b-\u065f\u0670]/g,'').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[:：]$/,'').trim();
   const digits = v => String(v || '').replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
-  const redact = v => String(v || '').replace(/(?:\+98|0098|0|۰)?[9۹][0-9۰-۹](?:[\s\-().]*[0-9۰-۹]){8}|[0۰][1-8۱-۸][0-9۰-۹](?:[\s\-().]*[0-9۰-۹]){8}/g, '[شماره حذف شد]');
+  const redact = v => String(v || '').replace(/(?<![0-9۰-۹٠-٩])(?:(?:\+98|0098|0|۰)?[9۹٩][0-9۰-۹٠-٩](?:[\s\-().]*[0-9۰-۹٠-٩]){8}|[0۰٠][1-8۱-۸١-٨][0-9۰-۹٠-٩](?:[\s\-().]*[0-9۰-۹٠-٩]){8})(?![0-9۰-۹٠-٩])/g, '[شماره حذف شد]');
   const visible = e => Boolean(e && e.getClientRects().length && !e.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none');
   const text = (e, max = 300) => visible(e) ? clean(e.innerText, max) : '';
   const first = (root, selectors, max) => [...root.querySelectorAll(selectors)].map(e => text(e, max)).find(Boolean) || '';
@@ -38,9 +38,19 @@
     if(!items.length) throw new Error('کارت آگهی بارگذاری نشده است. پس از نمایش نتایج دوباره تلاش کن.');
     return {source:source(),context:ctx,items};
   }
-  function blocked() {
-    const body=document.body?.innerText || '';
-    return /کپچا|تعداد درخواست.*زیاد|دسترسی.*محدود|access denied|verify you are human|too many requests/i.test(body) || [...document.querySelectorAll('iframe[src*="captcha"],iframe[src*="challenge"],.g-recaptcha,.h-captcha')].some(visible);
+  function blocked(extraScope) {
+    if ([...document.querySelectorAll('iframe[src*="captcha"],iframe[src*="challenge"],.g-recaptcha,.h-captcha,[data-captcha]')].some(visible)) return true;
+    const challengeRx = /کپچا|تعداد درخواست.*زیاد|دسترسی.*محدود|access denied|verify you are human|too many requests|unusual traffic/i;
+    if (challengeRx.test(document.title || '')) return true;
+    const descSelector = '.kt-description-row,[data-testid="post-description"],[itemprop="description"],#lead-radar-extension,#lead-radar-floating-panel';
+    const dynamicChallengeNodes = [...document.querySelectorAll('[role="dialog"],[role="alert"],[class*="captcha"],[class*="challenge"],.post-actions,[class*="contact"]')]
+      .filter(node => visible(node) && !node.closest(descSelector));
+    if (dynamicChallengeNodes.some(node => challengeRx.test(text(node, 400)))) return true;
+    if (extraScope && visible(extraScope) && !extraScope.closest(descSelector) && challengeRx.test(text(extraScope, 600))) return true;
+    // Only inspect page-level headings when no normal listing or ad heading is present
+    const hasAdContent = Boolean(document.querySelector('main h1, article h1, a[href*="/v/"]'));
+    if (hasAdContent) return false;
+    return [...document.querySelectorAll('h1,h2,p')].filter(node => visible(node) && !node.closest(descSelector)).some(node => challengeRx.test(text(node, 400)));
   }
   function contactPhones() {
     if(!url(location.href)) throw new Error('ابتدا صفحهٔ یک آگهی را باز کن.');
@@ -68,18 +78,18 @@
     return [...phones];
   }
   function contactHidden(){
-    return [...document.querySelectorAll('span,p')].some(node=>visible(node)&&!node.closest('#lead-radar-extension,.kt-description-row,[data-testid="post-description"],[itemprop="description"]')&&/^شماره(?:[ٔی]\s*)?\s*مخفی شده است\.?$/.test(labelText(node.textContent)));
+    return [...document.querySelectorAll('span,p')].some(node=>visible(node)&&!node.closest('#lead-radar-extension,.kt-description-row,[data-testid="post-description"],[itemprop="description"]')&&/^شماره(?:[ٔی]\s*)?(?:\s*تماس)?\s*مخفی(?:\s*شده است|\s*شده)?\.?$/.test(labelText(node.textContent)));
   }
   async function revealContact({confirmed,basis,expectedUrl,timeout=8000}={}) {
     if(confirmed!==true||!['direct-consent','public-business'].includes(basis))throw new Error('تأیید و مبنای مجاز ثبت تماس همین آگهی لازم است.');
     const original=url(location.href);
     if(!source()||!original||url(expectedUrl)!==original)throw new Error('برگه با آگهی انتخاب‌شده تطابق ندارد.');
-    const assertReady=()=>{
+    const assertReady=(extraScope)=>{
       if(url(location.href)!==original)throw new Error('آدرس آگهی تغییر کرد؛ ثبت تماس انجام نشد.');
-      if(blocked())throw new Error('کپچا یا محدودیت نمایش داده شد؛ آن را در سایت دستی حل کن و دوباره همین دکمه را بزن.');
+      if(blocked(extraScope))throw new Error('کپچا یا محدودیت نمایش داده شد؛ آن را در سایت دستی حل کن و دوباره همین دکمه را بزن.');
       if(contactHidden())throw new Error('آگهی‌گذار شماره را مخفی کرده است؛ این آگهی شمارهٔ قابل نمایش ندارد و فقط از چت سایت می‌توان پیگیری کرد.');
       if(source()==='divar'&&[...document.querySelectorAll('.post-actions')].some(node=>/شماره مخفی شده است/.test(text(node.parentElement,3000))))throw new Error('آگهی‌گذار شماره را مخفی کرده است؛ این آگهی فقط امکان چت دارد و شماره‌ای برای ثبت وجود ندارد.');
-      if([...document.querySelectorAll('input[autocomplete="one-time-code"],input[name="otp"],input[name="username"],input[type="tel"]')].some(visible))throw new Error('ورود یا کد تأیید در سایت لازم است؛ شماره ثبت نشد.');
+      if([...document.querySelectorAll('[role="dialog"] input[type="tel"], form[action*="login"] input[type="tel"], form[action*="auth"] input[type="tel"], input[autocomplete="one-time-code"],input[name="otp"],input[name="username"]')].some(visible))throw new Error('ورود یا کد تأیید در سایت لازم است؛ شماره ثبت نشد.');
     };
     assertReady();
     let numbers=contactPhones();
@@ -108,9 +118,10 @@
     }
     assertReady();
     if(candidates.length!==1)throw new Error(candidates.length?'چند دکمهٔ تماس نمایان است؛ بخش تماس را خودت در سایت باز کن.':'دکمهٔ اطلاعات تماس شناخته نشد؛ صفحهٔ سایت را بررسی کن و دوباره ثبت تماس را بزن.');
+    const contactScope = candidates[0].parentElement;
     candidates[0].click();
     while(Date.now()<deadline){
-      assertReady();numbers=contactPhones();
+      assertReady(contactScope);numbers=contactPhones();
       if(numbers.length>1)throw new Error('چند شماره نمایان است؛ چیزی ذخیره نشد.');
       if(numbers.length===1)return numbers[0];
       await new Promise(resolve=>setTimeout(resolve,200));
@@ -122,15 +133,28 @@
     for(const el of document.querySelectorAll('script[type="application/ld+json"]')){
       try{
         const raw=JSON.parse(el.textContent||'');
-        const list=Array.isArray(raw)?raw:[raw];
+        const roots=Array.isArray(raw)?raw:[raw];
+        const list=[];
+        for(const r of roots){
+          if(!r||typeof r!=='object')continue;
+          if(Array.isArray(r['@graph']))list.push(...r['@graph']);
+          else list.push(r);
+        }
         for(const item of list){
           if(!item||typeof item!=='object')continue;
           if(!info.title&&typeof item.name==='string')info.title=clean(redact(item.name),240);
           if(!info.description&&typeof item.description==='string')info.description=redact(item.description).trim().slice(0,10000);
           if(!info.category&&typeof item.category==='string')info.category=clean(item.category,120);
-          if(!info.price&&item.offers&&typeof item.offers==='object'&&item.offers.price)info.price=clean(String(item.offers.price)+' '+(item.offers.priceCurrency==='IRR'?'ریال':'تومان'),100);
-          if(Array.isArray(item.image))for(const src of item.image)if(typeof src==='string'&&/^https:\/\//.test(src))info.images.push(src);
-          else if(typeof item.image==='string'&&/^https:\/\//.test(item.image))info.images.push(item.image);
+          const offer=Array.isArray(item.offers)?item.offers[0]:item.offers;
+          if(!info.price&&offer&&typeof offer==='object'&&offer.price){
+            const cur=offer.priceCurrency==='IRR'?'ریال':offer.priceCurrency==='IRT'?'تومان':(offer.priceCurrency||'تومان');
+            info.price=clean(String(offer.price)+' '+cur,100);
+          }
+          if(Array.isArray(item.image)){
+            for(const src of item.image){if(typeof src==='string'&&/^https:\/\//.test(src))info.images.push(src);}
+          }else if(typeof item.image==='string'&&/^https:\/\//.test(item.image)){
+            info.images.push(item.image);
+          }
         }
       }catch{}
     }
@@ -141,7 +165,7 @@
     const link=url(location.href); if(!link) throw new Error('این صفحه یک آگهی معتبر نیست.');
     const s=source();
     const ld=readJsonLd();
-    const title=redact(first(document,'h1',240)) || ld.title; if(!title) throw new Error('عنوان آگهی هنوز بارگذاری نشده است.');
+    const title=redact(first(document,'main h1, h1',240)) || ld.title; if(!title) throw new Error('عنوان آگهی هنوز بارگذاری نشده است.');
     const attributes=[]; const keys=new Set();
     const add=(label,value)=>{label=clean(label,100);value=clean(redact(value),500);if(label && value && label!==value && !keys.has(label)){attributes.push({label,value});keys.add(label);}};
     for(const row of document.querySelectorAll('.kt-unexpandable-row,.kt-group-row-item,.kt-score-row,dl')) {
@@ -189,7 +213,7 @@
     }
     if(!description) description=first(document,'[data-testid="post-description"],[data-test-id="description"],[itemprop="description"]',10000) || ld.description;
     description=redact(description).replace(/\r/g,'').replace(/\n{3,}/g,'\n\n').trim().slice(0,10000);
-    const price=attributes.find(a=>a.label==='قیمت' || a.label==='قیمت کل')?.value || (s==='sheypoor' ? (first(document,'main [data-testid*="price"], main strong',200) || ld.price) : ld.price);
+    const price=attributes.find(a=>a.label==='قیمت' || a.label==='قیمت کل')?.value || (s==='sheypoor' ? (first(document,'main [data-testid*="price"], [itemprop="price"]',200) || ld.price) : ld.price);
     const breadcrumbs=[...new Set([...document.querySelectorAll('[aria-label="breadcrumb"] a,[data-testid="breadcrumbs"] a,.kt-breadcrumbs a,[class*="breadcrumb"] a')].map(e=>text(e,100)).filter(Boolean))];
     const locationText=s==='divar' ? first(document,'.kt-info-row__title',240) : [...document.querySelectorAll('main div,main span,main p')].filter(e=>e.children.length===0 && visible(e)).map(e=>text(e,240)).find(v=>/پیش[،,]|لحظاتی پیش[،,]|دقایقی پیش\s+در|ساعت پیش\s+در|روز پیش\s+در/.test(v)) || '';
     const area=(locationText.split(/\s+در\s+|پیش[،,]\s*/).at(-1)?.split(/[،,]/).map(v=>clean(v,80)).filter(Boolean)) || [];
@@ -197,7 +221,7 @@
     if(s==='sheypoor'){
       if(area.length>=3){city=area[1]||'';region=area.slice(2).join('، ');}
       else if(area.length===2){
-        if(provinceNames.has(area[0]) && !['تهران','اصفهان','کرمان','همدان','یزد','قم','قزوین','اردبیل','زنجان','سمنان','ایلام'].includes(area[0])){
+        if(provinceNames.has(area[0]) && !['تهران','اصفهان','کرمان','همدان','یزد','قم','قزوین','اردبیل','زنجان','سمنان','ایلام','کرمانشاه','بوشهر'].includes(area[0])){
           city=area[1]||'';
         }else{
           city=area[0]||'';region=area[1]||'';
@@ -208,7 +232,7 @@
       city=area[0]||'';
       region=area.length>1?area.slice(1).join('، '):'';
     }
-    const domImages=[...document.querySelectorAll(s==='divar'?'img.kt-image-block__image,img[class*="post-image"],img[class*="carousel"]':'img[alt^="slider-img"],[class*="gallery"] img,[class*="swiper"] img,img[src*="sheypoor"]')].filter(visible).map(e=>e.currentSrc || e.src);
+    const domImages=[...document.querySelectorAll(s==='divar'?'img.kt-image-block__image,img[class*="post-image"],img[class*="carousel"]':'img[alt^="slider-img"],[class*="gallery"] img,[class*="swiper"] img,main article img[src*="sheypoor"]')].filter(visible).map(e=>e.currentSrc || e.src);
     const images=[...new Set([...domImages,...ld.images].filter(v=>/^https:\/\//.test(v)&&!v.includes('mapimage.divarcdn.com')))].slice(0,30);
     const category=(s==='divar' ? breadcrumbs.slice(0,3).join(' / ') : breadcrumbs.slice(2,4).join(' / ')) || ld.category;
     return {source:s,url:link,title,topic:clean(extra.topic,80),city:city||clean(extra.city,80),region:region||clean(extra.region,80),price:clean(redact(price),200),description,category,attributes:attributes.slice(0,60),images,published_at:locationText,searchUrl:extra.searchUrl||'',captured_at:new Date().toISOString()};
@@ -219,7 +243,7 @@
       if(blocked()) throw new Error('کپچا یا محدودیت دسترسی سایت؛ در همان برگه دستی حل کن.');
       try { const result=kind==='search'?search():detail(); const signature=JSON.stringify(result.title?{title:result.title,description:result.description,attributes:result.attributes}:result.items.map(i=>i.url));
         if(signature!==previous){previous=signature;stableSince=Date.now();}
-        const descriptionPending=kind==='detail'&&!result.description&&[...document.querySelectorAll('h2,h3,span')].some(e=>visible(e)&&/^توضیحات[:：]?$/.test(clean(e.innerText)));
+        const descriptionPending=kind==='detail'&&!result.description&&Date.now()-start<3500&&[...document.querySelectorAll('h2,h3,span')].some(e=>visible(e)&&/^توضیحات[:：]?$/.test(clean(e.innerText)));
         if(Date.now()-stableSince>=800 && !descriptionPending && (kind==='search'||result.description||result.attributes.length&&Date.now()-start>2000||Date.now()-start>5000)) return result;
       } catch(error) { lastError=error.message;if(blocked()) throw error; }
       await new Promise(resolve=>setTimeout(resolve,200));

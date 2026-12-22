@@ -11,9 +11,15 @@ export default function HistoryControls({ path, selectedId, selectedStatus, refr
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [confirmOne, setConfirmOne] = useState<'delete' | 'restore-all' | null>(null);
   const [confirmText, setConfirmText] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (bulkOpen) dialog.current?.showModal(); else dialog.current?.close(); }, [bulkOpen]);
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    if (bulkOpen && !el.open) el.showModal();
+    else if (!bulkOpen && el.open) el.close();
+  }, [bulkOpen]);
   useEffect(() => {
     let current = true;
     fetch(`${path}/history`).then(async response => {
@@ -23,11 +29,11 @@ export default function HistoryControls({ path, selectedId, selectedStatus, refr
     return () => { current = false; };
   }, [path, refreshKey]);
 
-  const change = async (restore: boolean, all: boolean) => {
-    if (!restore && !all && !window.confirm('این اجرا از تاریخچه حذف شود؟ آگهی‌ها و شماره‌ها باقی می‌مانند؛ تاریخچه قابل بازیابی است.')) return;
+  const change = async (restore: boolean, all: boolean, confirmed = false) => {
+    if (!restore && !all && !confirmed) { setConfirmOne('delete'); return; }
     if (!restore && all && confirmText !== 'من تایید میکنم') return;
-    if (restore && all && !window.confirm('تمام تاریخچهٔ حذف‌شده دوباره نمایش داده شود؟')) return;
-    setBusy(true); setError('');
+    if (restore && all && !confirmed) { setConfirmOne('restore-all'); return; }
+    setConfirmOne(null); setBusy(true); setError('');
     try {
       const response = await fetch(`${path}/history/${restore ? 'restore' : 'delete'}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -44,14 +50,28 @@ export default function HistoryControls({ path, selectedId, selectedStatus, refr
   const active = !selectedStatus || ['running', 'queued', 'paused'].includes(selectedStatus);
   return <div className="history-controls">
     <div className="history-actions">
-      <button className="ghost-button danger-button" disabled={busy || !selectedId || active} onClick={() => void change(false, false)}><Trash2 size={16} /> حذف این اجرا</button>
-      <button className="ghost-button danger-button" disabled={busy || !counts.removable} onClick={() => { setConfirmText(''); setBulkOpen(true); }}><Trash2 size={16} /> پاک‌سازی کلی تاریخچه</button>
-      {counts.archived > 0 && <button className="ghost-button" disabled={busy} onClick={() => void change(true, true)}><RotateCcw size={16} /> بازیابی تاریخچه ({counts.archived.toLocaleString('fa-IR')})</button>}
+      {confirmOne === 'delete' ? (
+        <>
+          <button className="ghost-button danger-button" disabled={busy} onClick={() => void change(false, false, true)}><Trash2 size={16} /> تأیید حذف این اجرا</button>
+          <button className="text-button" disabled={busy} onClick={() => setConfirmOne(null)}>انصراف</button>
+        </>
+      ) : (
+        <button className="ghost-button danger-button" disabled={busy || !selectedId || active} onClick={() => void change(false, false)}><Trash2 size={16} /> حذف این اجرا</button>
+      )}
+      <button className="ghost-button danger-button" disabled={busy || !counts.removable} onClick={() => { setConfirmOne(null); setConfirmText(''); setBulkOpen(true); }}><Trash2 size={16} /> پاک‌سازی کلی تاریخچه</button>
+      {counts.archived > 0 && (confirmOne === 'restore-all' ? (
+        <>
+          <button className="ghost-button" disabled={busy} onClick={() => void change(true, true, true)}><RotateCcw size={16} /> تأیید بازیابی ({counts.archived.toLocaleString('fa-IR')})</button>
+          <button className="text-button" disabled={busy} onClick={() => setConfirmOne(null)}>لغو</button>
+        </>
+      ) : (
+        <button className="ghost-button" disabled={busy} onClick={() => void change(true, true)}><RotateCcw size={16} /> بازیابی تاریخچه ({counts.archived.toLocaleString('fa-IR')})</button>
+      ))}
     </div>
     <small>فقط تاریخچه خلوت می‌شود؛ آگهی‌ها، شماره‌ها و خروجی‌های قبلی محفوظ می‌مانند. اجراهای فعال کنار گذاشته نمی‌شوند.</small>
-    {message && <div className="history-feedback" role="status">{message}{batch && <button className="text-button" disabled={busy} onClick={() => void change(true, false)}><RotateCcw size={14} /> واگرد</button>}</div>}
+    {message && <div className="history-feedback" role="status">{message}{batch && <button className="text-button" disabled={busy} onClick={() => void change(true, false, true)}><RotateCcw size={14} /> واگرد</button>}</div>}
     {error && <p className="login-error" role="alert">{error}</p>}
-    <dialog className="history-confirm-dialog" ref={dialog} onCancel={() => setBulkOpen(false)} aria-labelledby="history-confirm-title">
+    <dialog className="history-confirm-dialog" ref={dialog} onCancel={event => { if (busy) event.preventDefault(); else setBulkOpen(false); }} aria-labelledby="history-confirm-title">
       <form onSubmit={event => { event.preventDefault(); void change(false, true); }}>
         <h2 id="history-confirm-title">پاک‌سازی کلی تاریخچه</h2>
         <p>{counts.removable.toLocaleString('fa-IR')} اجرای غیرفعال از تاریخچه کنار گذاشته می‌شود. آگهی‌ها و شماره‌ها باقی می‌مانند و تاریخچه قابل بازیابی است.</p>

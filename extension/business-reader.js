@@ -1,5 +1,5 @@
 (() => {
-  const hosts={'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org'],balad:['balad.ir'],avval:['avval.ir','www.avval.ir']};
+  const hosts={'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org','www.neshan.org'],balad:['balad.ir','www.balad.ir'],avval:['avval.ir','www.avval.ir']};
   const digits=value=>String(value||'').replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'');
   const text=element=>element?String(element.innerText||'').replace(/\s+/g,' ').trim():'';
   const visible=element=>Boolean(element&&element.isConnected&&!element.closest('[hidden],[aria-hidden="true"],#lead-radar-business-extension')&&getComputedStyle(element).display!=='none'&&getComputedStyle(element).visibility!=='hidden'&&element.getClientRects().length);
@@ -9,21 +9,22 @@
     if(!s||u.protocol!=='https:'||u.username||u.password||u.port)throw new Error('صفحهٔ رسمی نقشه را باز کن.');
     if(s==='google-maps'){
       const identified=/^\d{5,30}$/.test(u.searchParams.get('cid')||'')||/^[A-Za-z0-9_-]{6,200}$/.test(u.searchParams.get('query_place_id')||'');
-      if(!/^\/maps\/place\/[^/]+/.test(u.pathname)&&!(u.pathname.startsWith('/maps')&&identified))throw new Error('اول صفحهٔ یک کسب‌وکار را باز کن؛ ثبت از فهرست نتایج انجام نمی‌شود.');
+      if(!/^\/maps\/place\/[^/]+/.test(u.pathname)&&!((u.pathname.startsWith('/maps')||u.hostname==='maps.google.com')&&identified))throw new Error('اول صفحهٔ یک کسب‌وکار را باز کن؛ ثبت از فهرست نتایج انجام نمی‌شود.');
       for(const key of [...u.searchParams.keys()])if(!['cid','query_place_id','api','query','data'].includes(key))u.searchParams.delete(key);
       u.hostname='www.google.com';u.searchParams.sort();
     }else if(s==='avval'){
       if(!u.pathname||u.pathname==='/'||/^\/search(?:\/|$)/i.test(u.pathname))throw new Error('اول صفحهٔ یک کسب‌وکار را باز کن؛ ثبت از فهرست نتایج انجام نمی‌شود.');
       u.hostname='avval.ir';u.search='';
     }else if(!new RegExp(s==='neshan'?'^/maps/places/[^/]+(?:/[^/]+)?/?$':'^/p/[^/]+/?$').test(u.pathname))throw new Error('اول صفحهٔ یک کسب‌وکار را باز کن؛ ثبت از فهرست نتایج انجام نمی‌شود.');
-    else u.search='';u.pathname=u.pathname.replace(/\/$/,'');u.hash='';return u.href;
+    else{u.hostname=s==='neshan'?'neshan.org':'balad.ir';u.search='';}
+    u.pathname=u.pathname.replace(/\/$/,'');u.hash='';return u.href;
   }
   function blocked(){
     if([...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="captcha"],.g-recaptcha,.h-captcha,[data-captcha]')].some(visible))return true;
     return [...document.querySelectorAll('h1,h2,[role="dialog"],main>p,form')].filter(visible).some(node=>/کپچا|captcha|verify you are human|unusual traffic|تأیید امنیتی/i.test(text(node)));
   }
   function normalizePhone(value){
-    let number=digits(value).replace(/^tel:/i,'').replace(/[\s()\-–]/g,'');
+    let number=digits(value).replace(/^tel:/i,'').replace(/[\s().\-–—]/g,'');
     if(/^\+98/.test(number))number='0'+number.slice(3);else if(/^0098/.test(number))number='0'+number.slice(4);
     else if(/^98\d{10}$/.test(number))number='0'+number.slice(2);
     return /^0[1-9]\d{9}$/.test(number)?number:'';
@@ -98,11 +99,14 @@
     }
     if(!website){
       const webNode=[...scope.querySelectorAll('a[data-item-id="authority"], [data-item-id="authority"] .Io6YTe')].find(visible);
-      const webHref=webNode?.getAttribute('href')||'';
+      let webHref=webNode?.getAttribute('href')||'';
+      if(/^https:\/\/(?:www\.)?google\.com\/url\?/i.test(webHref)){
+        try{const unwrapped=new URL(webHref).searchParams.get('q')||'';if(/^https?:\/\//i.test(unwrapped))webHref=unwrapped;}catch{}
+      }
       if(/^https?:\/\//.test(webHref))website=webHref;
     }
     let rating=''; let reviewCount=0;
-    const rawVisible=e=>Boolean(e&&e.isConnected&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden'&&e.getClientRects().length);
+    const rawVisible=e=>Boolean(e&&e.isConnected&&!excluded(e)&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden'&&e.getClientRects().length);
     const ratingEl=[...scope.querySelectorAll('.F7nice [aria-hidden="true"], span.ceNzKf[aria-label], [role="img"][aria-label*="ستاره"], [role="img"][aria-label*="star" i]')].find(rawVisible);
     if(ratingEl){
       const rawRating=digits(ratingEl.getAttribute('aria-label')||ratingEl.innerText||ratingEl.textContent||'').match(/([1-5](?:[.,]\d)?)/)?.[1];
@@ -115,7 +119,9 @@
     }
     const hoursNode=[...scope.querySelectorAll('[data-item-id="oh"], [aria-label*="ساعات" i], [aria-label*="Hours" i]')].find(visible);
     const openingHours=hoursNode?text(hoursNode).slice(0,300):'';
-    const coordMatch=location.href.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    // Prefer exact Google Maps pin coordinates (!3d<lat>!4d<lng>) over viewport center (@lat,lng)
+    const pinMatch=location.href.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+    const coordMatch=pinMatch||location.href.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
     const coordinates=coordMatch?`${coordMatch[1]}, ${coordMatch[2]}`:'';
     return {
       source:source(),title,url,phone:[...phones][0],category,address,city:'',website,description:'',

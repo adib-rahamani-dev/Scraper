@@ -3,10 +3,12 @@ import express from 'express';
 import helmet from 'helmet';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { BuiltInSourceId, Lead, SourceId } from '../shared/types.js';
-import { attachExtensionWebSocket, getBridgeSnapshot, isBridgeActionAllowed, sendBridgeCommand } from './extension-bridge.js';
+import { APP_VERSION } from '../shared/app-version.js';
+import { parseClampedInt, safeCsvCell } from '../shared/security.js';
+import { attachExtensionWebSocket, broadcastBridgeEvent, getBridgeSnapshot, isBridgeActionAllowed, sendBridgeCommand } from './extension-bridge.js';
 import { cancelRun, getCrawlerTelemetry, runNow, startRun } from './crawler.js';
 import { bulkUpdateLeadsStatus, db, createCampaign, createProject, createRun, dashboard, deleteLeadsByIds, getCampaign, getGooglePlacesApiKey, getProject, getRateLimitConfig, getRun, googlePlacesStatus, listCampaigns, listLeads, listProjects, listRuns, persistDatabase, saveGooglePlacesApiKey, saveRateLimitConfig, updateLeadNote, updateLeadStatus } from './db.js';
 import { validatePublicUrl } from './policy.js';
@@ -22,12 +24,25 @@ import { updateRun, setProjectStatus } from './db.js';
 import { dataResetStatus, resetData, restoreData } from '../shared/data-reset.js';
 import { exportPhoneOnly } from '../shared/export-filter.js';
 import { deleteHistory, restoreHistory, historyCounts, type HistoryTable } from '../shared/history.js';
-import { ensureBusinessContactSchema, enrichBusinessLeads, saveBusinessContact, listBusinessContacts, businessContactExportAds } from './business-intake.js';
+import { ensureBusinessContactSchema, enrichBusinessLeads, saveBusinessContact, saveManualLead, listBusinessContacts, businessContactExportAds } from './business-intake.js';
 import { searchGooglePlaces } from './google-places.js';
 import { databaseBackup } from './local-backup.js';
 import { filterExportLeads } from './lead-query.js';
 import { installDesktopUpdateGate } from '../shared/desktop-update-gate.js';
 import { setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMaxBrowserAds, setConfiguredSourceIntervals } from '../shared/browser-rate-limit.js';
+import { activateLicenseToken, clearStoredLicense, evaluateCurrentLicense, installLicenseMiddleware } from './license-guard.js';
+import { applyDesktopUpdateNow, checkForUpdatesNow, getAutoUpdateState, startAutoUpdateScheduler } from './auto-updater.js';
+import { MESSENGER_PLATFORMS, parseRecipientInput, renderOutreachMessage, type MessengerPlatform } from '../shared/outreach.js';
+import { assertValidPlatform, createOutreachCampaign, deleteOutreachTemplate, ensureOutreachSchema, getOutreachCampaign, listOutreachCampaigns, listOutreachTemplates, outreachSummaryStats, saveOutreachTemplate } from './outreach-db.js';
+import { activeOutreachCount, cancelOutreachCampaign, pauseOutreachCampaign, retryFailedOutreachItems, skipOutreachItem, startOutreachCampaign } from './outreach-worker.js';
+import { installAgentApi } from './agent-api.js';
+import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel } from './cloud-relay.js';
+
+function companionHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (process.env.LEAD_RADAR_COMPANION_TOKEN) headers['x-companion-token'] = process.env.LEAD_RADAR_COMPANION_TOKEN;
+  return headers;
+}
 
 function applyRuntimeRateLimits(config: ReturnType<typeof getRateLimitConfig>) {
   setConfiguredBrowserInterval(config.browserIntervalMs);
@@ -44,11 +59,55 @@ const port = Number(process.env.PORT ?? 4300);
 const companionBase='http://127.0.0.1:'+Number(process.env.COMPANION_PORT??4311);
 const isVercel = false;
 ensureBusinessContactSchema(db);
+ensureOutreachSchema();
 applyRuntimeRateLimits(getRateLimitConfig());
+
+function constantTimeTokenMatch(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
 
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://127.0.0.1:4300', 'http://localhost:4300'] }));
+app.use((request, response, next) => {
+  const host = String(request.headers.host || '').split(':')[0]?.toLowerCase();
+  const isForwardedTunnel = Boolean(request.headers['cf-connecting-ip'] || request.headers['x-forwarded-host']);
+  const isAgentPublicRoute = request.path === '/api/openapi.json' || (request.path.startsWith('/api/v1/') && !request.path.startsWith('/api/v1/key') && !request.path.startsWith('/api/v1/cloud-relay') && !request.path.startsWith('/api/v1/tunnel'));
+  if (!isAgentPublicRoute && !isForwardedTunnel && host && host !== '127.0.0.1' && host !== 'localhost') {
+    response.status(403).json({ error: 'دسترسی فقط از همین دستگاه مجاز است.' });
+    return;
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+    const origin = request.headers.origin;
+    const isExtensionRoute = request.path.startsWith('/api/extension/');
+    if (origin && !isAgentPublicRoute) {
+      const allowedOrigins = new Set([
+        `http://127.0.0.1:${port}`,
+        `http://localhost:${port}`,
+        ...(process.env.NODE_ENV !== 'production' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []),
+      ]);
+      const allowed = allowedOrigins.has(origin) || (isExtensionRoute && origin.startsWith('chrome-extension://'));
+      if (!allowed) {
+        response.status(403).json({ error: 'درخواست از مبدأ دیگری مجاز نیست.' });
+        return;
+      }
+    }
+  }
+  next();
+});
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const allowed = new Set([
+      `http://127.0.0.1:${port}`,
+      `http://localhost:${port}`,
+      ...(process.env.NODE_ENV !== 'production' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []),
+    ]);
+    callback(null, allowed.has(origin) || origin.startsWith('chrome-extension://'));
+  },
+}));
 app.use(express.json({ limit: '2mb' }));
 let databaseQueue=Promise.resolve();
 app.use('/api',async(request,response,next)=>{
@@ -60,12 +119,27 @@ app.use('/api',async(request,response,next)=>{
   try{await refreshDatabase();if(response.destroyed){done();return;}next();}catch{response.status(503).json({error:'پایگاه ابری فعلاً در دسترس نیست؛ دادهٔ خالی جایگزین آن نشده است.'});}
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'lead-radar', runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development', time: new Date().toISOString() }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'lead-radar', version: APP_VERSION, runtimeId:process.env.LEAD_RADAR_RUNTIME_ID||'development', time: new Date().toISOString() }));
 app.post('/api/desktop/shutdown',(request,response)=>{
-  if(!process.env.LEAD_RADAR_CONTROL_TOKEN||request.get('x-desktop-token')!==process.env.LEAD_RADAR_CONTROL_TOKEN)return response.status(403).json({error:'Not authorized'});
+  if(!constantTimeTokenMatch(request.get('x-desktop-token'),process.env.LEAD_RADAR_CONTROL_TOKEN))return response.status(403).json({error:'Not authorized'});
   response.once('finish',()=>stopDesktop());response.json({ok:true});
 });
-installDesktopUpdateGate(app,()=>dataResetStatus(db,'main').active);
+installDesktopUpdateGate(app,()=>dataResetStatus(db,'main').active + activeOutreachCount());
+app.get('/api/license/status', (_request, response) => response.json(evaluateCurrentLicense().snapshot));
+app.post('/api/license/activate', (request, response) => {
+  try {
+    const token = String(request.body?.token ?? '');
+    const snapshot = activateLicenseToken(token);
+    response.json({ ok: true, license: snapshot });
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'فعال‌سازی لایسنس انجام نشد.' });
+  }
+});
+app.post('/api/license/deactivate', (_request, response) => {
+  clearStoredLicense();
+  response.json({ ok: true, license: evaluateCurrentLicense().snapshot });
+});
+installLicenseMiddleware(app);
 
 const passwordHash = process.env.APP_PASSWORD_SHA256;
 const sessionSecret = process.env.APP_SESSION_SECRET;
@@ -106,6 +180,11 @@ function checkRateLimit(ip: string): boolean {
 function recordFailedAttempt(ip: string): void {
   const config = getRateLimitConfig();
   const now = Date.now();
+  if (failedLoginAttempts.size > 500) {
+    for (const [k, v] of failedLoginAttempts.entries()) {
+      if (now > v.resetAt) failedLoginAttempts.delete(k);
+    }
+  }
   const entry = failedLoginAttempts.get(ip);
   if (!entry || now > entry.resetAt) {
     failedLoginAttempts.set(ip, { count: 1, resetAt: now + config.lockoutMinutes * 60 * 1000 });
@@ -121,7 +200,8 @@ function clearFailedAttempts(ip: string): void {
 app.post('/api/auth/login', (request, response) => {
   const ip = request.ip || 'local';
   if (!checkRateLimit(ip)) {
-    return response.status(429).json({ error: 'تعداد تلاش‌های ناموفق بیش از حد مجاز است. لطفاً ۵ دقیقه دیگر دوباره تلاش کنید.' });
+    const mins = getRateLimitConfig().lockoutMinutes;
+    return response.status(429).json({ error: `تعداد تلاش‌های ناموفق بیش از حد مجاز است. لطفاً ${mins.toLocaleString('fa-IR')} دقیقه دیگر دوباره تلاش کنید.` });
   }
   if (!authConfigured) return response.status(isVercel ? 503 : 200).json(isVercel ? { error: 'ورود مدیریتی هنوز تنظیم نشده است.' } : { ok: true });
   const submittedHash = createHash('sha256').update(String(request.body?.password ?? '')).digest('hex');
@@ -142,6 +222,31 @@ app.use('/api/extension', (request, response, next) => {
 });
 app.get('/api/extension/ping', (_request, response) => response.json({ ok: true, rateLimit: getRateLimitConfig() }));
 app.get('/api/extension/rate-limit', (_request, response) => response.json(getRateLimitConfig()));
+app.post('/api/extension/rate-limit', (request, response) => {
+  try {
+    const updated = saveRateLimitConfig(request.body ?? {});
+    applyRuntimeRateLimits(updated);
+    void fetch(`${companionBase}/api/rate-limit`, {
+      method: 'POST',
+      headers: companionHeaders(),
+      body: JSON.stringify(updated),
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
+    broadcastBridgeEvent({ type: 'rate-limit-updated', rateLimit: updated });
+    response.json({ ok: true, rateLimit: updated });
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'تنظیمات سرعت نامعتبر است.' });
+  }
+});
+app.post('/api/extension/manual-contact', async (request, response) => {
+  try {
+    const result = saveManualLead(db, request.body);
+    await persistDatabase();
+    response.json({ saved: true, ...result });
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ثبت دستی تماس ممکن نشد.' });
+  }
+});
 app.get('/api/extension/locations', (_request,response)=>response.json({provinces,cities:iranCities}));
 app.post('/api/extension/search-plan',(request,response)=>{
   try{const body=request.body??{};if(!['divar','sheypoor'].includes(body.source))throw new Error('منبع نامعتبر است.');response.json(sourceSearchPlan(body.source,body.topic,body.city,body.district));}
@@ -188,10 +293,21 @@ app.post('/api/extension/focus-desktop', (_request, response) => {
 });
 
 app.use('/api', (request, response, next) => {
+  const isPanelOnlyV1 = request.path.startsWith('/v1/key')
+    || request.path.startsWith('/v1/cloud-relay')
+    || request.path.startsWith('/v1/tunnel');
+  if (request.path === '/openapi.json' || (request.path.startsWith('/v1/') && !isPanelOnlyV1)) {
+    return next();
+  }
+  if (isPanelOnlyV1 && Boolean(request.headers['cf-connecting-ip'] || request.headers['x-forwarded-host'])) {
+    return response.status(403).json({ error: 'تنظیمات تونل و اتصال ابری فقط از داخل همین کامپیوتر مجاز است.' });
+  }
   if (isVercel && !authConfigured) return response.status(503).json({ error: 'ورود مدیریتی هنوز تنظیم نشده است.' });
   if (!isAuthenticated(request)) return response.status(401).json({ error: 'برای دیدن بانک شماره‌ها وارد پنل شوید.' });
   next();
 });
+installAgentApi(app, isAuthenticated);
+installCloudRelayRoutes(app, port);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
@@ -206,10 +322,11 @@ app.post('/api/settings/rate-limit', async (request, response) => {
     applyRuntimeRateLimits(updated);
     void fetch(`${companionBase}/api/rate-limit`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: companionHeaders(),
       body: JSON.stringify(updated),
       signal: AbortSignal.timeout(2000),
     }).catch(() => {});
+    broadcastBridgeEvent({ type: 'rate-limit-updated', rateLimit: updated });
     response.json({ ok: true, config: updated });
   } catch (error) {
     response.status(400).json({ error: error instanceof Error ? error.message : 'تنظیمات نامعتبر است.' });
@@ -235,7 +352,156 @@ app.post('/api/business-contacts/places-search', async (request, response) => {
     response.status(400).json({ error: error instanceof Error ? error.message : 'جست‌وجو در Google Places انجام نشد.' });
   }
 });
-app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:'3.8.0',desktopWindow:Boolean(process.env.LEAD_RADAR_FOCUS_SIGNAL)}));
+app.get('/api/runtime',(_request,response)=>response.json({local:true,storage:'sqlite',cloud:false,version:APP_VERSION,desktopWindow:Boolean(process.env.LEAD_RADAR_FOCUS_SIGNAL),license:evaluateCurrentLicense().snapshot}));
+app.get('/api/updates/status', (_request, response) => response.json(getAutoUpdateState()));
+app.post('/api/updates/check', async (_request, response) => {
+  response.json(await checkForUpdatesNow());
+});
+app.post('/api/updates/apply', async (request, response) => {
+  try {
+    const version = request.body?.version ? String(request.body.version) : undefined;
+    response.json(await applyDesktopUpdateNow(version));
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'اجرای آپدیت انجام نشد.' });
+  }
+});
+app.get('/api/outreach/stats', (_request, response) => response.json(outreachSummaryStats()));
+app.get('/api/outreach/platforms', async (_request, response) => {
+  let statuses: Array<{ platform: string; open: boolean; state: string; message: string }> = [];
+  try {
+    const res = await fetch(`${companionBase}/api/messengers/status`, { headers: companionHeaders(), signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const payload = (await res.json()) as { platforms?: typeof statuses };
+      statuses = payload.platforms ?? [];
+    }
+  } catch { /* companion offline */ }
+  response.json({
+    platforms: MESSENGER_PLATFORMS.map((meta) => {
+      const st = statuses.find((s) => s.platform === meta.id);
+      return {
+        ...meta,
+        open: st?.open ?? false,
+        state: st?.state ?? 'not-open',
+        statusMessage: st?.message ?? 'سرویس مرورگر همراه هنوز باز نشده است.',
+      };
+    }),
+  });
+});
+for (const action of ['open', 'close'] as const) {
+  app.post(`/api/outreach/browser/:platform/${action}`, async (request, response) => {
+    try {
+      const platform = assertValidPlatform(request.params.platform);
+      const res = await fetch(`${companionBase}/api/messengers/${encodeURIComponent(platform)}/${action}`, {
+        method: 'POST',
+        headers: companionHeaders(),
+        body: '{}',
+        signal: AbortSignal.timeout(35_000),
+      });
+      const data = await res.json().catch(() => ({}));
+      response.status(res.status).json(data);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('معتبر نیست')) return response.status(400).json({ error: err.message });
+      response.status(503).json({ error: 'همراه مرورگر در دسترس نیست.' });
+    }
+  });
+}
+app.get('/api/outreach/browser/:platform/status', async (request, response) => {
+  try {
+    const platform = assertValidPlatform(request.params.platform);
+    const res = await fetch(`${companionBase}/api/messengers/${encodeURIComponent(platform)}/status`, {
+      headers: companionHeaders(),
+      signal: AbortSignal.timeout(6000),
+    });
+    const data = await res.json().catch(() => ({}));
+    response.status(res.status).json(data);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('معتبر نیست')) return response.status(400).json({ error: err.message });
+    response.status(503).json({ error: 'همراه مرورگر در دسترس نیست.' });
+  }
+});
+app.get('/api/outreach/templates', (_request, response) => response.json(listOutreachTemplates()));
+app.post('/api/outreach/templates', (request, response) => {
+  try {
+    const saved = saveOutreachTemplate({
+      id: request.body?.id ? Number(request.body.id) : undefined,
+      name: String(request.body?.name ?? ''),
+      platform: (String(request.body?.platform || 'all') as MessengerPlatform | 'all'),
+      body: String(request.body?.body ?? ''),
+    });
+    response.json(saved);
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ذخیره قالب ممکن نشد.' });
+  }
+});
+app.delete('/api/outreach/templates/:id', (request, response) => {
+  response.json({ deleted: deleteOutreachTemplate(Number(request.params.id)) });
+});
+app.post('/api/outreach/parse-recipients', (request, response) => {
+  const recipients = parseRecipientInput(String(request.body?.text ?? ''));
+  response.json({ recipients, count: recipients.length });
+});
+app.post('/api/outreach/preview', (request, response) => {
+  const template = String(request.body?.template ?? '');
+  const sample = (request.body?.sample ?? {}) as Record<string, string>;
+  response.json({ preview: renderOutreachMessage(template, sample) });
+});
+app.get('/api/outreach/campaigns', (_request, response) => response.json(listOutreachCampaigns()));
+app.get('/api/outreach/campaigns/:id', (request, response) => {
+  const detail = getOutreachCampaign(Number(request.params.id));
+  if (!detail) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  response.json(detail);
+});
+app.post('/api/outreach/campaigns', (request, response) => {
+  try {
+    const body = request.body ?? {};
+    const result = createOutreachCampaign({
+      name: String(body.name ?? ''),
+      platform: body.platform as MessengerPlatform,
+      templateBody: String(body.templateBody ?? ''),
+      recipients: Array.isArray(body.recipients) ? body.recipients : [],
+      minDelayMs: body.minDelayMs,
+      maxDelayMs: body.maxDelayMs,
+      batchSize: body.batchSize,
+      batchPauseMs: body.batchPauseMs,
+      dailyLimit: body.dailyLimit,
+    });
+    if (body.autoStart === true) {
+      startOutreachCampaign(result.campaign.id);
+    }
+    response.status(201).json(getOutreachCampaign(result.campaign.id));
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ساخت کمپین انجام نشد.' });
+  }
+});
+app.post('/api/outreach/campaigns/:id/start', (request, response) => {
+  try {
+    const id = Number(request.params.id);
+    startOutreachCampaign(id);
+    response.json(getOutreachCampaign(id));
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'شروع کمپین ممکن نشد.' });
+  }
+});
+app.post('/api/outreach/campaigns/:id/pause', (request, response) => {
+  const id = Number(request.params.id);
+  if (!pauseOutreachCampaign(id)) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  response.json(getOutreachCampaign(id));
+});
+app.post('/api/outreach/campaigns/:id/cancel', (request, response) => {
+  const id = Number(request.params.id);
+  if (!cancelOutreachCampaign(id)) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  response.json(getOutreachCampaign(id));
+});
+app.post('/api/outreach/campaigns/:id/retry-failed', (request, response) => {
+  const id = Number(request.params.id);
+  if (!retryFailedOutreachItems(id)) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  response.json(getOutreachCampaign(id));
+});
+app.post('/api/outreach/campaigns/:id/items/:itemId/skip', (request, response) => {
+  const id = Number(request.params.id);
+  if (!skipOutreachItem(id, Number(request.params.itemId))) return response.status(404).json({ error: 'ردیف قابل رد کردن یافت نشد.' });
+  response.json(getOutreachCampaign(id));
+});
 app.get('/api/bridge/status', (_request, response) => response.json(getBridgeSnapshot()));
 app.post('/api/bridge/command', async (request, response) => {
   const action = String(request.body?.action ?? '');
@@ -263,6 +529,11 @@ app.post('/api/desktop/open-chrome', (request, response) => {
     'https://neshan.org/maps',
     'https://balad.ir/',
     'https://avval.ir/',
+    'https://web.whatsapp.com/',
+    'https://web.telegram.org/k/',
+    'https://web.eitaa.com/',
+    'https://web.bale.ai/',
+    'https://web.rubika.ir/',
   ]);
   if (!allowedTargets.has(target)) {
     return response.status(400).json({ error: 'آدرس انتخاب‌شده مجاز نیست.' });
@@ -270,11 +541,15 @@ app.post('/api/desktop/open-chrome', (request, response) => {
   const chromeBinary = process.env.LEAD_RADAR_CHROME_PATH;
   if (process.platform === 'win32') {
     const cmd = chromeBinary && existsSync(chromeBinary) ? chromeBinary : 'chrome.exe';
-    execFile(cmd, [target], { windowsHide: true }, (err) => {
-      if (err) {
+    try {
+      const child = spawn(cmd, [target], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.on('error', () => {
         execFile('cmd.exe', ['/c', 'start', '', target], { windowsHide: true }, () => {});
-      }
-    });
+      });
+      child.unref();
+    } catch {
+      execFile('cmd.exe', ['/c', 'start', '', target], { windowsHide: true }, () => {});
+    }
     return response.json({ opened: true, url: target });
   }
   return response.status(400).json({ error: 'بازکردن مستقیم Chrome فقط در نسخهٔ ویندوز فعال است.' });
@@ -299,7 +574,7 @@ for(const [action,handler] of [['reset',resetData],['restore',restoreData]] as c
 app.use('/api/companion',async(request,response)=>{
   if(isVercel)return response.status(400).json({error:'در نسخهٔ آنلاین از افزونه استفاده کن.'});
   if(!/^\/(?:state|rate-limit|capture-runs(?:\/history(?:\/(?:delete|restore))?|\/[a-z0-9-]+\/(?:cancel|resume|focus))?|listings(?:\/\d+(?:\/(?:enrich|reveal-contact))?)?|export\.(?:csv|xlsx)|data\/(?:status|reset|restore)|browser\/(?:divar|sheypoor)\/(?:search|navigate|open-ad|login|login-status|tabs|extract|capture-contact))$/.test(request.path))return response.status(404).json({error:'مسیر نامعتبر است.'});
-  try{const target=new URL(companionBase+'/api'+request.url);const result=await fetch(target,{method:request.method,headers:{'content-type':'application/json'},body:['GET','HEAD'].includes(request.method)?undefined:JSON.stringify(request.body??{}),signal:AbortSignal.timeout(60000)});
+  try{const target=new URL(companionBase+'/api'+request.url);const result=await fetch(target,{method:request.method,headers:companionHeaders(),body:['GET','HEAD'].includes(request.method)?undefined:JSON.stringify(request.body??{}),signal:AbortSignal.timeout(60000)});
     response.status(result.status);for(const name of ['content-type','content-disposition']){const value=result.headers.get(name);if(value)response.setHeader(name,value);}response.send(Buffer.from(await result.arrayBuffer()));
   }catch{response.status(503).json({error:'همراه مرورگر فعال نیست. npm run companion را اجرا کن.'});}
 });
@@ -483,9 +758,9 @@ app.post('/api/runs/:id/cancel', async (request, response) => {
 });
 
 app.get('/api/leads', (request, response) => {
-  const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
-  const campaignId = request.query.campaignId ? Number(request.query.campaignId) : undefined;
-  response.json(enrichBusinessLeads(db,listLeads({ projectId, campaignId, search: String(request.query.search ?? ''), status: request.query.status ? String(request.query.status) : undefined, limit: Number(request.query.limit ?? 300) })));
+  const projectId = request.query.projectId ? parseClampedInt(request.query.projectId, 0, 1, 1_000_000_000) || undefined : undefined;
+  const campaignId = request.query.campaignId ? parseClampedInt(request.query.campaignId, 0, 1, 1_000_000_000) || undefined : undefined;
+  response.json(enrichBusinessLeads(db,listLeads({ projectId, campaignId, search: String(request.query.search ?? ''), status: request.query.status ? String(request.query.status) : undefined, limit: parseClampedInt(request.query.limit, 300, 1, 100_000) })));
 });
 for(const [action,handler] of [['clear',clearLeadBank],['restore',restoreLeadBank]] as const)app.post(`/api/leads/bank/${action}`,async(request,response)=>{
   try{const result=handler(db,request.body??{});await persistDatabase();response.json(result);}catch(error){response.status(400).json({error:error instanceof Error?error.message:'تغییر بانک سرنخ‌ها ممکن نشد.'});}
@@ -520,9 +795,7 @@ app.post('/api/leads/bulk-delete', async (request, response) => {
 });
 
 function csvCell(value: unknown): string {
-  let text = String(value ?? '');
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
+  return safeCsvCell(value);
 }
 
 function sendCsv(response: express.Response, leads: Lead[], name: string): void {
@@ -564,7 +837,10 @@ if (existsSync(webRoot)) {
   app.get(/.*/, (_request, response) => response.sendFile(resolve(webRoot, 'index.html')));
 }
 
-app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
+app.use((error: Error & { status?: number; type?: string }, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
+  if (error?.type === 'entity.parse.failed' || error?.status === 400) {
+    return response.status(400).json({ error: 'بدنهٔ درخواست JSON نامعتبر است.' });
+  }
   console.error(error);
   response.status(500).json({ error: 'خطای داخلی سرویس' });
 });
@@ -572,7 +848,21 @@ app.use((error: Error, _request: express.Request, response: express.Response, _n
 if (!isVercel) {
   const server = app.listen(port, '127.0.0.1', () => console.log(`Lead Radar API: http://127.0.0.1:${port}`));
   attachExtensionWebSocket(server);
-  stopDesktop=()=>server.close(()=>{db.close();process.exit(0);});
+  startAutoUpdateScheduler();
+  startCloudRelayScheduler();
+  let shuttingDown = false;
+  stopDesktop = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopCloudflareTunnel();
+    server.closeAllConnections?.();
+    server.close(() => {
+      try { db.close(); } catch { /* ignore */ }
+      process.exit(0);
+    });
+  };
+  process.once('SIGINT', () => stopDesktop());
+  process.once('SIGTERM', () => stopDesktop());
   server.ref();
 }
 

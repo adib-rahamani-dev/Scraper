@@ -1,20 +1,68 @@
 const LOCAL_API = 'http://127.0.0.1:4300';
 const hosts = { divar: ['divar.ir','www.divar.ir'], sheypoor: ['sheypoor.com','www.sheypoor.com'] };
-const businessHosts = {'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org'],balad:['balad.ir'],avval:['avval.ir','www.avval.ir']};
+const businessHosts = {'google-maps':['google.com','www.google.com','maps.google.com'],neshan:['neshan.org','www.neshan.org'],balad:['balad.ir','www.balad.ir'],avval:['avval.ir','www.avval.ir']};
 const labels={divar:'دیوار',sheypoor:'شیپور','google-maps':'گوگل مپ',neshan:'نشان',balad:'بلد',avval:'کتاب اول'};
+const isRadarTabUrl=(rawUrl)=>{
+  try{
+    const u=new URL(rawUrl);
+    if(u.origin===LOCAL_API||u.origin==='http://localhost:4300')return true;
+    if(u.protocol!=='https:')return false;
+    if(hosts.divar.includes(u.hostname)||hosts.sheypoor.includes(u.hostname))return true;
+    if(businessHosts.neshan.includes(u.hostname)&&u.pathname.startsWith('/maps'))return true;
+    if(businessHosts.balad.includes(u.hostname)||businessHosts.avval.includes(u.hostname))return true;
+    if(u.hostname==='maps.google.com')return true;
+    if((u.hostname==='google.com'||u.hostname==='www.google.com')&&u.pathname.startsWith('/maps'))return true;
+    return false;
+  }catch{return false;}
+};
+const radarTabQueryPatterns=[
+  LOCAL_API+'/*',
+  'http://localhost:4300/*',
+  'https://divar.ir/*','https://www.divar.ir/*',
+  'https://sheypoor.com/*','https://www.sheypoor.com/*',
+  'https://www.google.com/maps/*','https://google.com/maps/*','https://maps.google.com/*',
+  'https://neshan.org/maps/*','https://www.neshan.org/maps/*',
+  'https://balad.ir/*','https://www.balad.ir/*',
+  'https://avval.ir/*','https://www.avval.ir/*',
+];
 async function nativeUpdate(command){
   try{if(typeof chrome.runtime.sendNativeMessage!=='function')throw new Error();const response=await chrome.runtime.sendNativeMessage('ir.leadradar.updater',command);if(!response||response.error)throw new Error(response?.error||'به‌روزرسان پاسخ نداد.');return response.result;}
-  catch(error){if(!error.message||/native messaging host|not found|not supported|disconnected|forbidden/i.test(error.message))throw new Error('میزبان به‌روزرسان نصب نیست یا آماده نشد؛ بستهٔ اولیهٔ ۳.۳ را یک‌بار نصب و افزونهٔ پوشهٔ نصب را بارگذاری کن.');throw error;}
+  catch(error){if(!error.message||/native messaging host|not found|not supported|disconnected|forbidden/i.test(error.message))throw new Error('میزبان به‌روزرسان نصب نیست یا آماده نشد؛ بستهٔ اولیهٔ ۴.۰ را یک‌بار نصب و افزونهٔ پوشهٔ نصب را بارگذاری کن.');throw error;}
 }
 async function watchDesktopUpdate(){
   const {desktopUpdatePending:pending}=await chrome.storage.local.get('desktopUpdatePending');if(!pending)return;
+  if(pending.phase==='reload'){
+    if(chrome.runtime.getManifest().version===pending.version){
+      await chrome.storage.local.remove('desktopUpdatePending');await chrome.storage.local.set({desktopUpdateError:''});
+      for(const snapshot of pending.tabs||[])try{const tab=await chrome.tabs.get(snapshot.id);if(tab.url===snapshot.url&&isRadarTabUrl(tab.url))await chrome.tabs.reload(tab.id);}catch{}
+      return;
+    }
+    if(Date.now()-pending.startedAt>30000){
+      await chrome.storage.local.set({desktopUpdateError:'اپ به‌روز شد، اما افزونه از پوشهٔ ثابت نصب بارگذاری نشده؛ یک‌بار پوشهٔ نصب را Load unpacked کن.'});
+      await chrome.storage.local.remove('desktopUpdatePending');
+      return;
+    }
+  }
+  const retries=(pending.retries||0)+1;
   try{
     let state=await nativeUpdate({command:'status'});
     if(!state.busy&&Date.now()-pending.startedAt>30000&&(state.installedVersion!==pending.version||!state.ready)){state=await nativeUpdate({command:'recover',confirmed:true});if(state.installedVersion!==pending.version||!state.ready){await chrome.storage.local.set({desktopUpdateError:state.state?.message||'آپدیت کامل نشد؛ نسخهٔ قبلی محفوظ است.'});await chrome.storage.local.remove('desktopUpdatePending');return;}}
     if(state.state?.version===pending.version&&state.state?.status==='failed'){await chrome.storage.local.set({desktopUpdateError:state.state.message});await chrome.storage.local.remove('desktopUpdatePending');return;}
-    if(state.installedVersion===pending.version&&state.ready){await chrome.storage.local.set({desktopUpdatePending:{...pending,phase:'reload'}});chrome.runtime.reload();return;}
-    if(Date.now()-pending.startedAt>300000)await chrome.storage.local.set({desktopUpdateError:'آماده‌شدن آپدیت هنوز تأیید نشد؛ به‌روزرسان را دوباره بررسی کن. برای جلوگیری از تداخل، شروع صف قفل مانده است.'});
-  }catch(error){await chrome.storage.local.set({desktopUpdateError:error.message});}
+    if(state.installedVersion===pending.version&&state.ready){await chrome.storage.local.set({desktopUpdatePending:{...pending,phase:'reload',retries:0}});chrome.runtime.reload();return;}
+    if(Date.now()-pending.startedAt>300000){
+      await chrome.storage.local.set({desktopUpdateError:'زمان انتظار آماده‌شدن آپدیت پایان یافت؛ قفل آپدیت برداشته شد. وضعیت را دوباره بررسی کن.'});
+      await chrome.storage.local.remove('desktopUpdatePending');
+      return;
+    }
+    await chrome.storage.local.set({desktopUpdatePending:{...pending,retries:0}});
+  }catch(error){
+    await chrome.storage.local.set({desktopUpdateError:error.message});
+    if(retries>=6||Date.now()-pending.startedAt>300000){
+      await chrome.storage.local.remove('desktopUpdatePending');
+      return;
+    }
+    await chrome.storage.local.set({desktopUpdatePending:{...pending,retries}});
+  }
   await chrome.alarms.create('desktop-update-watch',{when:Date.now()+5000});
 }
 const notificationIcon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAp0lEQVR4nO3WwQ2AMAwDwI7AEGzAfEzILqxQXvyaxI6pUKU8IiEozkGB0rb96Eqd9yWd3wpQgExDr6YBosZZCATwGrzbWUQIiAJH+xmEC0CCPBiCMAFoQISLMkIAMkXIXaQAzByiAGtcGoA+8RIAbY6OL8B6gN8fQnWpTQOQaWAB1nH5U6xcvQtQEfJipCA+W45HgVYw81rSAKuBV2juOj+ls6oABXgAomzqkIMmnU8AAAAASUVORK5CYII=';
@@ -37,11 +85,35 @@ function official(raw,source,kind) {
   const u=new URL(raw); if(u.protocol!=='https:' || u.username || u.password || u.port || !hosts[source]?.includes(u.hostname) || (kind && !u.pathname.startsWith(`/${kind}/`))) throw new Error('آدرس رسمی نامعتبر است.');
   if(kind==='v'){u.search='';u.hash='';} return u.href;
 }
+async function clampCooldowns(cfg){
+  if(!cfg||typeof cfg!=='object')return;
+  const allSources=['divar','sheypoor','google-maps','neshan','balad','avval'];
+  const keys=allSources.flatMap(s=>[`capture-next-${s}`,`business-auto-next-${s}`]);
+  const stored=await chrome.storage.local.get(keys);
+  const now=Date.now(),updates={};
+  for(const s of allSources){
+    const per=cfg.perSourceLimits?.[s];
+    const intervalMs=Math.max(1000,Math.min(60000,Number(per?.intervalMs??cfg.browserIntervalMs)||30000));
+    for(const k of [`capture-next-${s}`,`business-auto-next-${s}`]){
+      const val=Number(stored[k]||0);
+      if(val>now+intervalMs)updates[k]=now+intervalMs;
+    }
+  }
+  if(Object.keys(updates).length)await chrome.storage.local.set(updates);
+}
 async function syncRateLimitFromServer(rateLimit){
   if(rateLimit && typeof rateLimit==='object' && !Array.isArray(rateLimit)){
-    await chrome.storage.local.set({rateLimitConfig:rateLimit});
+    const prev=(await chrome.storage.local.get('rateLimitConfig')).rateLimitConfig||{};
+    const merged={...prev,...rateLimit};
+    if(rateLimit.perSourceLimits && typeof rateLimit.perSourceLimits==='object'){
+      merged.perSourceLimits={...(prev.perSourceLimits||{}),...rateLimit.perSourceLimits};
+    }
+    await chrome.storage.local.set({rateLimitConfig:merged});
+    await clampCooldowns(merged).catch(()=>{});
     pushBridgeStatus();
+    return merged;
   }
+  return null;
 }
 async function effectiveLimits(source){
   const {rateLimitConfig:cfg}=await chrome.storage.local.get('rateLimitConfig');
@@ -62,8 +134,18 @@ async function api(path,body,method='POST',timeout=25000) {
   if(data?.rateLimit)await syncRateLimitFromServer(data.rateLimit).catch(()=>{});
   return data;
 }
-const BASE_CAPABILITIES=['login-status','reveal-contact','business-capture','local-only','focus-contact','clear-contact-alert','location-filters','rate-limit-sync','desktop-bridge'];
-let bridgeWs=null,bridgeRetryTimer=null,bridgeRetryMs=2000;
+const BASE_CAPABILITIES=['login-status','reveal-contact','business-capture','local-only','focus-contact','clear-contact-alert','location-filters','rate-limit-sync','desktop-bridge','skip-current'];
+let bridgeWs=null,bridgeRetryTimer=null,bridgeRetryMs=2000,bridgePingTimer=null;
+function stopBridgePing(){if(bridgePingTimer){clearInterval(bridgePingTimer);bridgePingTimer=null;}}
+function startBridgePing(ws){
+  stopBridgePing();
+  bridgePingTimer=setInterval(()=>{
+    try{
+      if(bridgeWs!==ws||ws.readyState!==1){stopBridgePing();return;}
+      ws.send(JSON.stringify({type:'ping',ts:Date.now()}));
+    }catch{stopBridgePing();}
+  },20000);
+}
 async function buildStatusPayload(){
   const state=await chrome.storage.local.get(['captureJob','leadRadarToken','lastContactAlert','configurationNotice','manualNotifications','notificationError','searchError','pendingSearch','rateLimitConfig']);
   const job=state.captureJob;
@@ -120,6 +202,7 @@ async function connectBridge(force=false){
     bridgeWs=ws;
     ws.onopen=()=>{
       bridgeRetryMs=2000;
+      startBridgePing(ws);
       void buildStatusPayload().then(status=>{
         try{if(ws.readyState===1)ws.send(JSON.stringify({type:'hello',version:chrome.runtime.getManifest().version,capabilities:BASE_CAPABILITIES,status}));}catch{}
       }).catch(()=>{});
@@ -127,6 +210,8 @@ async function connectBridge(force=false){
     ws.onmessage=event=>{
       void (async()=>{
         let msg;try{msg=JSON.parse(String(event.data||''));}catch{return;}
+        if(msg?.type==='pong'||msg?.type==='ping'){if(msg.type==='ping'&&ws.readyState===1)try{ws.send(JSON.stringify({type:'pong',ts:Date.now()}));}catch{}return;}
+        if(msg?.type==='rate-limit-updated'&&msg.rateLimit){await syncRateLimitFromServer(msg.rateLimit).catch(()=>{});return;}
         if(msg?.type!=='bridge-command'||!msg.id||!msg.action)return;
         try{
           const payload=msg.payload&&typeof msg.payload==='object'?msg.payload:{};
@@ -137,7 +222,7 @@ async function connectBridge(force=false){
         }
       })();
     };
-    ws.onclose=()=>{if(bridgeWs===ws)bridgeWs=null;scheduleBridgeReconnect();};
+    ws.onclose=()=>{if(bridgeWs===ws){bridgeWs=null;stopBridgePing();}scheduleBridgeReconnect();};
     ws.onerror=()=>{try{ws.close();}catch{}};
   }catch{
     bridgeWs=null;
@@ -286,8 +371,11 @@ async function next() {
       await jobSave(job);let matching=false;try{matching=Boolean(tab&&official(tab.url,job.source,'v')===job.urls[job.index]);}catch{}
       if(matching){await chrome.tabs.update(tab.id,{active:true});await collect(tab.id,tab.url);return;}
     }
-    if(job.tabId!==null)await chrome.tabs.update(job.tabId,{url:job.urls[job.index],active:true});
-    else {const tab=await chrome.tabs.create({url:'about:blank',active:true});job.tabId=tab.id;await jobSave(job);await chrome.tabs.update(tab.id,{url:job.urls[job.index]});}
+    if(job.tabId!==null){
+      try{await chrome.tabs.update(job.tabId,{url:job.urls[job.index],active:true});return;}
+      catch{job.tabId=null;}
+    }
+    const tab=await chrome.tabs.create({url:'about:blank',active:true});job.tabId=tab.id;await jobSave(job);await chrome.tabs.update(tab.id,{url:job.urls[job.index]});
   }catch(error){await pause(job,error);}
 }
 async function collect(tabId,url) {
@@ -296,7 +384,10 @@ async function collect(tabId,url) {
   if(actual!==job.urls[job.index])return;
   job.stage='reading';await jobSave(job);
   try {
-    const result=await chrome.tabs.sendMessage(tabId,{command:'detail',context:job.context});
+    const result=await Promise.race([
+      chrome.tabs.sendMessage(tabId,{command:'detail',context:job.context}),
+      new Promise((_,reject)=>setTimeout(()=>reject(new Error('زمان خواندن جزئیات این آگهی به پایان رسید؛ دوباره بررسی یا رد کن.')),25000)),
+    ]);
     if(result?.error)throw new Error(result.error);if(!result?.ad||official(result.ad.url,job.source,'v')!==actual)throw new Error('اطلاعات برگه با آگهی انتخابی تطابق ندارد.');
     await api('/api/extension/capture',{source:job.source,mode:'detail',runId:job.id,items:[result.ad]});
     job.processed++;job.index++;job.stage='idle';job.message=`${job.processed} آگهی کامل از ${job.total}`;
@@ -325,8 +416,8 @@ async function handleExtensionCommand(message,sender){
       if(message.confirmed!==true||!/^\d+\.\d+\.\d+$/.test(message.version||''))throw new Error('نسخه و تأیید به‌روزرسانی لازم است.');
       await serial(async()=>{const state=await chrome.storage.local.get(['captureJob','desktopUpdatePending']);if(state.desktopUpdatePending||['running','paused'].includes(state.captureJob?.status))throw new Error('ابتدا صف افزونه را تمام یا لغو کن؛ آپدیت وسط کار انجام نمی‌شود.');await chrome.storage.local.set({desktopUpdatePending:{version:message.version,startedAt:Date.now(),phase:'download'},desktopUpdateError:''});});
       try{
-        const tabs=await chrome.tabs.query({url:[LOCAL_API+'/*',...Object.values({...hosts,...businessHosts}).flat().map(host=>`https://${host}/*`)]});
-        const {desktopUpdatePending:pending}=await chrome.storage.local.get('desktopUpdatePending');await chrome.storage.local.set({desktopUpdatePending:{...pending,tabs:tabs.map(tab=>({id:tab.id,url:tab.url}))}});
+        const tabs=await chrome.tabs.query({url:radarTabQueryPatterns});
+        const {desktopUpdatePending:pending}=await chrome.storage.local.get('desktopUpdatePending');await chrome.storage.local.set({desktopUpdatePending:{...pending,tabs:tabs.filter(tab=>isRadarTabUrl(tab.url)).map(tab=>({id:tab.id,url:tab.url}))}});
         const result=await nativeUpdate({command:'apply',version:message.version,confirmed:true});
         if(result?.applying){await chrome.alarms.create('desktop-update-watch',{when:Date.now()+5000});return result;}
         await chrome.storage.local.remove('desktopUpdatePending');return result;
@@ -334,13 +425,19 @@ async function handleExtensionCommand(message,sender){
     }
     const {desktopUpdatePending}=await chrome.storage.local.get('desktopUpdatePending');
     if(desktopUpdatePending&&!['status','connection-status','options','dashboard','test-notification','rate-limit-status'].includes(action))throw new Error('برنامه و افزونه در حال آپدیت هستند؛ تا آماده‌شدن پنل صف تازه شروع نکن.');
-    if((own||panel)&&action==='configure-rate-limit'){
+    if((own||panel||source)&&action==='configure-rate-limit'){
       const cfg=message.rateLimit||message.config||message;
-      await syncRateLimitFromServer(cfg);
-      return {ok:true,sources:await collectQuotaTelemetry()};
+      const clean={};
+      for(const k of ['crawlDelayMs','crawlJitterMs','maxConcurrency','maxPagesPerJob','browserIntervalMs','hourlyBrowserLimit','maxBrowserAds','adaptiveBackoff','maxLoginAttempts','lockoutMinutes','perSourceLimits']){
+        if(cfg[k]!==undefined)clean[k]=cfg[k];
+      }
+      const merged=await syncRateLimitFromServer(clean);
+      if(!panel&&merged){await api('/api/extension/rate-limit',merged,'POST',5000).catch(()=>{});}
+      return {ok:true,rateLimit:merged,sources:await collectQuotaTelemetry()};
     }
-    if((own||panel)&&action==='rate-limit-status'){
-      return {sources:await collectQuotaTelemetry()};
+    if((own||panel||source)&&action==='rate-limit-status'){
+      const {rateLimitConfig}=await chrome.storage.local.get('rateLimitConfig');
+      return {rateLimit:rateLimitConfig||null,sources:await collectQuotaTelemetry()};
     }
     if((own||panel)&&action==='reset-rate-limit'){
       const targetSource=message.source;
@@ -351,6 +448,41 @@ async function handleExtensionCommand(message,sender){
         await chrome.storage.local.remove(`business-auto-next-${s}`);
       }
       return {ok:true,sources:await collectQuotaTelemetry()};
+    }
+    if((own||panel)&&action==='manual-contact'){
+      return await api('/api/extension/manual-contact',message.payload||message,'POST',10000);
+    }
+    if(own&&action==='capture-active-tab'){
+      const tabs=await chrome.tabs.query({active:true,currentWindow:true});
+      const tab=tabs[0];
+      if(!tab?.id||!tab.url)throw new Error('ابتدا یک برگهٔ دیوار، شیپور، گوگل مپ، نشان، بلد یا کتاب اول را باز کن.');
+      let u;try{u=new URL(tab.url);}catch{throw new Error('آدرس برگهٔ فعلی قابل خواندن نیست.');}
+      const adSource=Object.keys(hosts).find(s=>hosts[s].includes(u.hostname));
+      if(adSource){
+        if(u.pathname.startsWith('/v/')){
+          const expectedUrl=official(tab.url,adSource,'v');
+          const result=await chrome.tabs.sendMessage(tab.id,{command:'reveal-contact',basis:message.basis||'public-business',confirmed:true,expectedUrl,requestId:'popup-'+Date.now().toString(36)});
+          if(result?.error)throw new Error(result.error);
+          return {mode:'detail-contact',source:adSource,...result};
+        }
+        if(u.pathname.startsWith('/s/')){
+          const found=await chrome.tabs.sendMessage(tab.id,{command:'search',limit:Math.max(1,Math.min(100,Number(message.limit)||20))});
+          if(found?.error)throw new Error(found.error);
+          const items=found?.search?.items||[];
+          if(!items.length)throw new Error('آگهی‌ای در صفحهٔ فعلی پیدا نشد؛ کمی اسکرول کن.');
+          const saved=await api('/api/extension/capture',{source:adSource,mode:'search',items});
+          return {mode:'search-batch',source:adSource,...saved};
+        }
+        throw new Error('در دیوار یا شیپور، صفحهٔ یک آگهی (/v/) یا فهرست جست‌وجو (/s/) را باز کن.');
+      }
+      const bizSource=Object.keys(businessHosts).find(s=>businessHosts[s].includes(u.hostname));
+      if(bizSource){
+        const expectedUrl=businessOfficial(tab.url,bizSource,true);
+        const result=await chrome.tabs.sendMessage(tab.id,{command:'capture-business',expectedUrl,confirmed:true});
+        if(result?.error)throw new Error(result.error);
+        return {mode:'business-contact',source:bizSource,...result};
+      }
+      throw new Error('برگهٔ فعلی جزو سایت‌های پشتیبانی‌شده نیست.');
     }
     if(action==='connection-status'&&(own||source||panel)){
       const token=await ensurePairedToken();
@@ -395,7 +527,7 @@ async function handleExtensionCommand(message,sender){
       const budget=await hourlyBudget(source);if(!budget.remaining)throw new Error(`سقف ${Number(budget.hourlyLimit).toLocaleString('fa-IR')} درخواست در ساعت این سایت پر شده؛ بعداً دوباره تلاش کن. [HOURLY_LIMIT]`);
       await holdForSelectedContact(source,url,sender.tab.id,message.payload.requestId);
       if(next>Date.now()){
-        if(message.payload.requestId)return {allowed:false,retryAt:next};
+        if(message.payload.requestId)return {allowed:false,retryAt:next,intervalMs};
         throw new Error(`برای رعایت ریت‌لیمیت، ${Math.ceil((next-Date.now())/1000)} ثانیه دیگر تلاش کن.`);
       }
       // Check that storage is reachable before revealing a selected contact.
@@ -483,7 +615,7 @@ async function handleExtensionCommand(message,sender){
       });return {};
     }
     if(action==='login'&&(own||panel)){
-      const phone=String(message.phone||'').replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\s-]/g,'');if(!/^09\d{9}$/.test(phone))throw new Error('شمارهٔ همراه معتبر وارد کن.');
+      const phone=String(message.phone||'').replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[\s-]/g,'');if(!/^09\d{9}$/.test(phone))throw new Error('شمارهٔ همراه معتبر وارد کن.');
       for(const s of message.source==='both'?['divar','sheypoor']:[message.source]){
         if(!hosts[s])throw new Error('سایت نامعتبر است.');
         const candidates=await chrome.tabs.query({url:hosts[s].map(host=>`https://${host}/*`)});
@@ -538,7 +670,15 @@ async function handleExtensionCommand(message,sender){
       if(message.url){const s=lastContactAlert.source;const url=businessHosts[s]?businessOfficial(message.url,s,true):official(message.url,s,'v');if(url!==lastContactAlert.url)throw new Error('هشدار با صفحهٔ انتخاب‌شده تطابق ندارد.');}
       await clearContactAlert(lastContactAlert.source);return {cleared:true};
     }
-    if(['stop','resume'].includes(action))return serial(async()=>{const job=await jobGet();if(!job)return {};
+    if(['stop','resume','skip-current'].includes(action)&&(own||panel))return serial(async()=>{const job=await jobGet();if(!job)return {};
+      if(action==='skip-current'){
+        if(!['running','paused'].includes(job.status)||job.index>=job.urls.length)throw new Error('آگهی فعالی برای رد کردن وجود ندارد.');
+        delete job.contactHold;await chrome.alarms.clear('contact-watch');await chrome.alarms.clear('capture-watch');
+        job.failed=(Number(job.failed)||0)+1;job.index=(Number(job.index)||0)+1;job.stage='idle';job.pausedAt='';job.status='running';job.reuseTab=false;
+        job.message=`آگهی ناموفق رد شد (${job.failed} ردشده)؛ ادامهٔ صف…`;
+        await jobSave(job);await badge(false);await runUpdate(job).catch(()=>{});
+        await chrome.alarms.create('capture-step',{when:Date.now()+1000});return job;
+      }
       if(action==='resume'&&job.contactHold&&job.contactHold.expiresAt>Date.now())throw new Error('ثبت تماس انتخابی هنوز در جریان است؛ صبر کن یا صف را لغو کن.');
       if(action==='resume'&&job.status!=='paused')throw new Error('فقط اجرای متوقف‌شده قابل ادامه است.');
       if(action==='resume'&&(job.destinationRetired||job.api!==LOCAL_API))throw new Error('صف مقصد قبلی قابل ادامه نیست؛ آن را متوقف و اجرای محلی تازه بساز.');
@@ -556,38 +696,40 @@ async function handleExtensionCommand(message,sender){
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   handleExtensionCommand(message,sender).then(result=>respond({result})).catch(error=>respond({error:error.message||'ارتباط ممکن نشد.'}));return true;
 });
-chrome.alarms.onAlarm.addListener(alarm=>{void serial(async()=>{
-  if(alarm.name==='bridge-keepalive'){await connectBridge();return;}
-  if(alarm.name==='desktop-update-watch'){await watchDesktopUpdate();return;}
+chrome.alarms.onAlarm.addListener(alarm=>{
+  if(alarm.name==='bridge-keepalive'){void connectBridge();return;}
+  if(alarm.name==='desktop-update-watch'){void watchDesktopUpdate();return;}
+  void serial(async()=>{
   if(alarm.name.startsWith('login-expire-')){const id=Number(alarm.name.slice('login-expire-'.length));const key=`login-${id}`;const task=(await chrome.storage.session.get(key))[key];await chrome.storage.session.remove(key);if(task)await chrome.storage.local.set({[`loginState-${task.source}`]:{state:'error',message:'فرم ورود در زمان مقرر آماده نشد؛ شمارهٔ موقت پاک شد. سایت را بررسی و دوباره شروع کن.',updatedAt:Date.now()}});return;}
   const job=await jobGet();if(alarm.name==='contact-watch'&&job?.contactHold){if(job.contactHold.expiresAt<=Date.now())await finishSelectedContact(job.contactHold,false,'زمان ثبت تماس پایان یافت؛ صف از همان آگهی برای بررسی محفوظ ماند.');else await chrome.alarms.create('contact-watch',{when:job.contactHold.expiresAt});}
   else if(alarm.name==='capture-step')await next();
   else if(alarm.name==='capture-watch'&&job?.status==='running')await pause(job,new Error('برگه آماده نشد؛ سایت و اتصال را بررسی کن، سپس ادامه بده.'));
 }).catch(async error=>{const job=await jobGet();if(job?.status==='running')await pause(job,error);});});
-chrome.tabs.onRemoved.addListener(id=>{void chrome.storage.session.remove(`login-${id}`);void chrome.alarms.clear(`login-expire-${id}`);void serial(async()=>{let job=await jobGet();if(job?.contactHold?.tabId===id){await finishSelectedContact(job.contactHold,false,'برگهٔ ثبت تماس بسته شد؛ صف از همان نقطه محفوظ ماند.');job=await jobGet();}if(job?.tabId===id&&['running','paused'].includes(job.status)){job.tabId=null;await pause(job,new Error('برگهٔ استخراج بسته شد؛ ادامه یک برگهٔ تازه باز می‌کند.'));}});});
-chrome.runtime.onStartup.addListener(()=>{void serial(async()=>{await localOnly();const job=await jobGet();if(job?.contactHold)await finishSelectedContact(job.contactHold,false,'مرورگر هنگام ثبت تماس دوباره باز شد؛ صف برای بررسی محفوظ ماند.');else if(job?.status==='running')await pause(job,new Error('مرورگر دوباره باز شده؛ برای ادامه دکمهٔ ادامه را بزن.'));await connectBridge();});});
+chrome.tabs.onRemoved.addListener(id=>{void chrome.storage.session.remove(`login-${id}`);void chrome.alarms.clear(`login-expire-${id}`);void serial(async()=>{const ps=(await chrome.storage.local.get('pendingSearch')).pendingSearch;if(ps?.tabId===id)await chrome.storage.local.remove('pendingSearch');let job=await jobGet();if(job?.contactHold?.tabId===id){await finishSelectedContact(job.contactHold,false,'برگهٔ ثبت تماس بسته شد؛ صف از همان نقطه محفوظ ماند.');job=await jobGet();}if(job?.tabId===id&&['running','paused'].includes(job.status)){job.tabId=null;await pause(job,new Error('برگهٔ استخراج بسته شد؛ ادامه یک برگهٔ تازه باز می‌کند.'));}});});
+chrome.runtime.onStartup.addListener(()=>{void serial(async()=>{await localOnly();const job=await jobGet();if(job?.contactHold)await finishSelectedContact(job.contactHold,false,'مرورگر هنگام ثبت تماس دوباره باز شد؛ صف برای بررسی محفوظ ماند.');else if(job?.status==='running')await pause(job,new Error('مرورگر دوباره باز شده؛ برای ادامه دکمهٔ ادامه را بزن.'));await connectBridge();void watchDesktopUpdate();});});
 chrome.runtime.onInstalled?.addListener(()=>{void serial(async()=>{
   await localOnly();const job=await jobGet();if(job?.contactHold)await finishSelectedContact(job.contactHold,false,'افزونه هنگام ثبت تماس به‌روز شد؛ صف برای بررسی محفوظ ماند.');
   const {desktopUpdatePending:pending}=await chrome.storage.local.get('desktopUpdatePending');
   if(pending?.phase==='reload'){
     if(chrome.runtime.getManifest().version!==pending.version){await chrome.storage.local.set({desktopUpdateError:'اپ به‌روز شد، اما افزونه از پوشهٔ نصب بارگذاری نشده؛ یک‌بار پوشهٔ ثابت نصب را Load unpacked کن.'});await chrome.storage.local.remove('desktopUpdatePending');return;}
     await chrome.storage.local.remove('desktopUpdatePending');await chrome.storage.local.set({desktopUpdateError:''});
-    for(const snapshot of pending.tabs||[])try{const tab=await chrome.tabs.get(snapshot.id),u=new URL(tab.url);if(tab.url===snapshot.url&&(u.origin===LOCAL_API||(u.protocol==='https:'&&Object.values({...hosts,...businessHosts}).flat().includes(u.hostname))))await chrome.tabs.reload(tab.id);}catch{}
+    for(const snapshot of pending.tabs||[])try{const tab=await chrome.tabs.get(snapshot.id);if(tab.url===snapshot.url&&isRadarTabUrl(tab.url))await chrome.tabs.reload(tab.id);}catch{}
   }
   await ensurePairedToken();
   await connectBridge();
 });});
 chrome.storage?.onChanged?.addListener((changes,area)=>{
   if(area!=='local'||!changes.leadRadarToken)return;
-  if(!changes.leadRadarToken.newValue&&bridgeWs){try{bridgeWs.close();}catch{}bridgeWs=null;}
+  if(!changes.leadRadarToken.newValue&&bridgeWs){try{bridgeWs.close();}catch{}bridgeWs=null;stopBridgePing();}
 });
 if(typeof WebSocket==='function'){
-  void chrome.alarms.create('bridge-keepalive',{periodInMinutes:0.5});
+  void chrome.alarms.get?.('bridge-keepalive').then(existing=>{if(!existing)void chrome.alarms.create('bridge-keepalive',{periodInMinutes:0.5});}).catch(()=>{void chrome.alarms.create('bridge-keepalive',{periodInMinutes:0.5});});
   void connectBridge();
 }
 chrome.notifications?.onClicked.addListener(id=>{if(id!=='radar-human-action')return;void (async()=>{
   const {lastContactAlert:alert}=await chrome.storage.local.get('lastContactAlert');if(!alert)return;
   const url=businessHosts[alert.source]?businessOfficial(alert.url,alert.source,true):official(alert.url,alert.source,'v');
   let tab;try{tab=await chrome.tabs.get(alert.tabId);}catch{}
-  if(tab?.url===url)await chrome.tabs.update(tab.id,{active:true});else await chrome.tabs.create({url,active:true});
+  let matches=false;try{matches=Boolean(tab&&(businessHosts[alert.source]?businessOfficial(tab.url,alert.source,true):official(tab.url,alert.source,'v'))===url);}catch{}
+  if(matches)await chrome.tabs.update(tab.id,{active:true});else await chrome.tabs.create({url,active:true});
 })().catch(()=>{});});

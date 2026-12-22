@@ -1,6 +1,6 @@
 {
   "name": "lead-radar",
-  "version": "0.1.0",
+  "version": "4.0.0",
   "private": true,
   "overrides": {
     "exceljs": {
@@ -24,6 +24,9 @@
     "package:windows": "npm run build && node scripts/package-windows.mjs",
     "release:prepare": "node scripts/prepare-update-publisher.mjs",
     "release:publish": "node scripts/publish-update-release.mjs",
+    "license:init": "node scripts/license-cli.mjs init",
+    "license:issue": "node scripts/license-cli.mjs issue",
+    "license:revoke": "node scripts/license-cli.mjs revoke",
     "verify:native-update": "node scripts/verify-native-update.mjs",
     "companion": "tsx src/companion/server.ts",
     "test": "vitest run --config vitest.config.ts",

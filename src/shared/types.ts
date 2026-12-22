@@ -2,7 +2,7 @@ export type MapSourceId = 'google-maps' | 'neshan' | 'balad';
 
 export type BuiltInSourceId = 'divar' | 'sheypoor' | 'iran-tejarat' | 'niyazban' | MapSourceId | 'avval';
 
-export type SourceId = 'auto' | BuiltInSourceId | 'niaz' | 'generic';
+export type SourceId = 'auto' | BuiltInSourceId | 'niaz' | 'generic' | 'manual';
 
 export type SourceCatalogItem = {
   id: BuiltInSourceId;
