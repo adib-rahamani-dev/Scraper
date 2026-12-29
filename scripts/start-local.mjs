@@ -2,10 +2,14 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { packageExtension } from './package-extension.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (!existsSync(resolve(root,'dist/web/index.html'))) {
   console.error('Run npm run build first.');process.exit(1);
+}
+if (!existsSync(resolve(root,'src/web/public/lead-radar-extension.zip'))) {
+  await packageExtension(root);
 }
 const children=[];
 const services=[{port:4300,entry:'src/server/index.ts',probe:'/api/health',name:'Local panel'},{port:4311,entry:'src/companion/server.ts',probe:'/api/state',name:'Optional companion service'}];

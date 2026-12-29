@@ -1,5 +1,21 @@
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_RATE_LIMITS, getRateLimitConfig, saveRateLimitConfig } from '../src/server/db.js';
+import { rmSync } from 'node:fs';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+const isolatedDir = vi.hoisted(() => {
+  const { mkdtempSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'lr-rate-limit-'));
+  process.env.DATABASE_PATH = join(dir, 'test.db');
+  return dir;
+});
+
+import { DEFAULT_RATE_LIMITS, db, getRateLimitConfig, saveRateLimitConfig } from '../src/server/db.js';
+
+afterAll(() => {
+  try { db.close(); } catch { /* ignore */ }
+  try { rmSync(isolatedDir, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 describe('rate limit configuration system', () => {
   it('returns valid default configuration when unconfigured', () => {
@@ -35,8 +51,8 @@ describe('rate limit configuration system', () => {
 
     // Clamping test: should not accept negative or absurdly high concurrency
     const clamped = saveRateLimitConfig({
-      crawlDelayMs: 500, // below min 1000 -> clamped to 1000
-      maxConcurrency: 99, // above max 8 -> clamped to 8
+      crawlDelayMs: 500,
+      maxConcurrency: 99,
     });
     expect(clamped.crawlDelayMs).toBe(1000);
     expect(clamped.maxConcurrency).toBe(8);
