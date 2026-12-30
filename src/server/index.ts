@@ -42,6 +42,9 @@ import { evaluatePlanExportLimit, installBillingRoutes } from './plan-guard.js';
 import { installSetupHealthRoutes } from './setup-health.js';
 import { installOnboardingRoutes } from './onboarding-routes.js';
 import { installSourceHealthRoutes } from './source-health.js';
+import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler } from './data-safety.js';
+import { databasePath, reopenDatabase } from './db.js';
+import { dirname, join as joinPath } from 'node:path';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -325,6 +328,9 @@ installBillingRoutes(app);
 installSetupHealthRoutes(app, { isAuthenticated, authConfigured });
 installOnboardingRoutes(app);
 installSourceHealthRoutes(app);
+const backupDir = process.env.LEAD_RADAR_BACKUP_DIR || joinPath(dirname(databasePath), 'backups');
+installDataSafetyRoutes(app, { getDb: () => db, backupDir, dbPath: databasePath, reopenFn: () => { reopenDatabase(); } });
+recoverInterruptedRuns(db);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
@@ -910,7 +916,10 @@ app.use((error: Error & { status?: number; type?: string }, _request: express.Re
 });
 
 if (!isVercel) {
-  const server = app.listen(port, '127.0.0.1', () => console.log(`Lead Radar API: http://127.0.0.1:${port}`));
+  const server = app.listen(port, '127.0.0.1', () => {
+    startBackupScheduler(() => db, backupDir, { intervalMs: 12 * 60 * 60 * 1000, maxRetention: 14 });
+    console.log(`Lead Radar API: http://127.0.0.1:${port}`);
+  });
   attachExtensionWebSocket(server);
   startAutoUpdateScheduler();
   startCloudRelayScheduler();

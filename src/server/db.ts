@@ -6,11 +6,17 @@ import { initializeCaptureData } from '../shared/capture-data.js';
 import { initializeHistory } from '../shared/history.js';
 import { dashboardMetrics } from './dashboard-metrics.js';
 
-const databasePath = resolve(process.env.DATABASE_PATH ?? './data/lead-radar.db');
+export const databasePath = resolve(process.env.DATABASE_PATH ?? './data/lead-radar.db');
 mkdirSync(dirname(databasePath), { recursive: true });
 
 export let db = new DatabaseSync(databasePath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+
+export function reopenDatabase(): DatabaseSync {
+  db = new DatabaseSync(databasePath);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  return db;
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS campaigns (
