@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Lead } from '../src/shared/types.js';
-import { diceSimilarity, findDuplicatePairs, mergeLeadsInDatabase } from '../src/server/dedup-merge.js';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'lead-radar-dedup-'));
 process.env.DATABASE_PATH = join(tempDir, 'dedup.db');
@@ -13,13 +12,15 @@ afterAll(() => {
 });
 
 describe('smart dedup & atomic merge (Item 10)', () => {
-  it('computes fuzzy Persian similarity ignoring stop words and Arabic/Persian char variants', () => {
+  it('computes fuzzy Persian similarity ignoring stop words and Arabic/Persian char variants', async () => {
+    const { diceSimilarity } = await import('../src/server/dedup-merge.js');
     expect(diceSimilarity('شرکت پارس تجهیز', 'فروشگاه پارس تجهيز')).toBe(1);
     expect(diceSimilarity('کافه رویا تهران', 'کافه رویای تهران')).toBeGreaterThan(0.8);
     expect(diceSimilarity('دندانپزشکی امید', 'فروشگاه لاستیک')).toBeLessThan(0.3);
   });
 
-  it('finds fuzzy duplicate clusters with Persian reasons', () => {
+  it('finds fuzzy duplicate clusters with Persian reasons', async () => {
+    const { findDuplicatePairs } = await import('../src/server/dedup-merge.js');
     const base: Lead = {
       id: 1, projectId: 1, source: 'divar', title: 'شرکت پارس تجهیز', phone: '09000001001',
       phoneMasked: '0900***1001', city: 'تهران', category: 'صنعت', url: 'https://a.test', score: 70, status: 'new', isBusiness: true, discoveredAt: new Date().toISOString(),
@@ -40,6 +41,7 @@ describe('smart dedup & atomic merge (Item 10)', () => {
   it('merges duplicates atomically preserving outreach items, notes, status, and snapshot', async () => {
     const { db, createProject, createRun, insertLead } = await import('../src/server/db.js');
     const { ensureOutreachSchema } = await import('../src/server/outreach-db.js');
+    const { mergeLeadsInDatabase } = await import('../src/server/dedup-merge.js');
     ensureOutreachSchema();
 
     const p = createProject({ name: 'تست ادغام', targetUrl: 'https://iran-tejarat.com', source: 'iran-tejarat', city: 'تهران', keywords: [], maxPages: 5, delayMs: 15000 });

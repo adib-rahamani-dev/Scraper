@@ -18,6 +18,6 @@ describe('Part 2 SSR UI checks', () => {
     ]) {
       expect(html).toContain(label);
     }
-    expect(html).toContain('املاک و ساختمان');
+    expect(html).toContain('معرفی همکاری املاک');
   });
 });

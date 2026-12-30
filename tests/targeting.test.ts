@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
-import { IRAN_NICHE_PRESETS, haversineKm, isExcludedByList } from '../src/server/targeting-routes.js';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'lead-radar-target-'));
 process.env.DATABASE_PATH = join(tempDir, 'target.db');
@@ -13,7 +12,8 @@ afterAll(() => {
 });
 
 describe('search & targeting power (Item 14)', () => {
-  it('provides 10 Iranian business niche presets and accurate geo radius math', () => {
+  it('provides 10 Iranian business niche presets and accurate geo radius math', async () => {
+    const { IRAN_NICHE_PRESETS, haversineKm } = await import('../src/server/targeting-routes.js');
     expect(IRAN_NICHE_PRESETS.length).toBeGreaterThanOrEqual(10);
     // Azadi Square -> Milad Tower (~4 km)
     const km = haversineKm(35.6997, 51.3380, 35.7448, 51.3753);
@@ -21,7 +21,8 @@ describe('search & targeting power (Item 14)', () => {
     expect(km).toBeLessThan(8);
   });
 
-  it('matches exclusions by phone or business keyword', () => {
+  it('matches exclusions by phone or business keyword', async () => {
+    const { isExcludedByList } = await import('../src/server/targeting-routes.js');
     const list = [
       { pattern: '09000009999', kind: 'customer' },
       { pattern: 'رقیب تست', kind: 'competitor' },
