@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, KeyRound, LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react';
+import { buildPersianPurchaseMessage, type PlanEntitlements } from '../shared/plans';
+import { APP_VERSION } from '../shared/app-version';
 
 export type LicenseSnapshot = {
   enforced: boolean;
@@ -9,6 +11,8 @@ export type LicenseSnapshot = {
   hwidCode: string;
   hwidHash: string;
   plan: string;
+  normalizedPlan?: string;
+  entitlements?: PlanEntitlements;
   customer: string;
   licenseId: string;
   issuedAt: string | null;
@@ -19,10 +23,12 @@ export type LicenseSnapshot = {
 
 const planLabels: Record<string, string> = {
   dev: 'محیط توسعه',
-  trial: 'آزمایشی',
-  standard: 'استاندارد',
-  pro: 'حرفه‌ای (PRO)',
-  enterprise: 'سازمانی (Enterprise)',
+  trial: 'آزمایشی (Trial)',
+  basic: 'پایه (Basic)',
+  standard: 'پایه (Basic)',
+  pro: 'حرفه‌ای (Pro)',
+  team: 'تیمی (Team)',
+  enterprise: 'تیمی (Team)',
 };
 
 export function LicenseGateScreen({
@@ -37,6 +43,7 @@ export function LicenseGateScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialLicense?.reason || '');
   const [copied, setCopied] = useState(false);
+  const [trialCopied, setTrialCopied] = useState(false);
 
   useEffect(() => {
     if (initialLicense) return;
@@ -60,6 +67,22 @@ export function LicenseGateScreen({
       await navigator.clipboard.writeText(fullHwid);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch { /* ignore */ }
+  };
+
+  const requestTrial = async () => {
+    const msg = buildPersianPurchaseMessage({
+      intent: 'trial',
+      plan: 'trial',
+      trialDays: 7,
+      hwidHash: license?.hwidHash,
+      hwidCode: license?.hwidCode,
+      version: APP_VERSION,
+    });
+    try {
+      await navigator.clipboard.writeText(msg);
+      setTrialCopied(true);
+      setTimeout(() => setTrialCopied(false), 3000);
     } catch { /* ignore */ }
   };
 
@@ -89,8 +112,8 @@ export function LicenseGateScreen({
         <div className="brand-mark">
           <KeyRound size={28} />
         </div>
-        <h1>فعال‌سازی لایسنس رادار لید</h1>
-        <p>این نسخه به قفل سخت‌افزاری مجهز است و بدون کلید معتبر قابل استفاده نیست.</p>
+        <h1>فعال‌سازی لایسنس رادار سرنخ</h1>
+        <p>این نسخه به قفل سخت‌افزاری مجهز است. اگر هنوز لایسنس ندارید، درخواست لایسنس آزمایشی ۷ روزه رایگان ارسال کنید.</p>
 
         <div className="hwid-box">
           <div className="hwid-box-head">
@@ -122,6 +145,11 @@ export function LicenseGateScreen({
         <button className="primary-button" type="submit" disabled={busy || !token.trim()}>
           {busy ? <LoaderCircle className="spin" size={18} /> : <ShieldCheck size={18} />}
           تایید و فعال‌سازی برنامه
+        </button>
+
+        <button type="button" className="ghost-button" onClick={() => void requestTrial()} disabled={!fullHwid}>
+          {trialCopied ? <Check size={16} /> : <Sparkles size={16} />}
+          {trialCopied ? 'متن درخواست تست ۷ روزه کپی شد! به فروش بفرستید' : 'درخواست لایسنس آزمایشی ۷ روزه رایگان'}
         </button>
         <small>کد لایسنس به امضای دیجیتال و سخت‌افزار این کامپیوتر متصل می‌شود.</small>
       </form>

@@ -25,6 +25,8 @@ import { safeHttpUrl, safeTelHref } from './url-safety';
 import { useSmartPoll } from './useSmartPoll';
 import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './LicenseGateView';
 import TrustCenterView from './TrustCenterView';
+import TrialBanner from './TrialBanner';
+import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
@@ -132,6 +134,12 @@ export default function App() {
   const [licenseRequired, setLicenseRequired] = useState<LicenseSnapshot | null>(null);
   const [licenseLocked, setLicenseLocked] = useState(false);
   const [licenseInfo, setLicenseInfo] = useState<LicenseSnapshot | null>(null);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeContext, setUpgradeContext] = useState<UpgradeContext>({});
+  const openUpgrade = (ctx: UpgradeContext | string = {}) => {
+    setUpgradeContext(typeof ctx === 'string' ? { reason: ctx } : ctx);
+    setUpgradeOpen(true);
+  };
   const [updateBanner, setUpdateBanner] = useState<{ available: boolean; latestVersion: string } | null>(null);
   const [preselectedOutreach, setPreselectedOutreach] = useState<OutreachRecipientInput[]>([]);
   const [loginPassword, setLoginPassword] = useState('');
@@ -467,6 +475,7 @@ export default function App() {
 
         <section className="workspace">
           <ExtensionSetup/>
+          <TrialBanner license={licenseInfo} onUpgrade={(reason) => openUpgrade({ reason, intent: licenseInfo?.normalizedPlan === 'trial' ? 'upgrade' : 'renew' })} />
           {dashboard && loadError && <div className="stale-data-warning" role="alert"><AlertTriangle size={19}/><span>اطلاعات فعلی مربوط به آخرین اتصال موفق است. {loadError}</span><button className="ghost-button" onClick={()=>void loadAll(true)}>تلاش دوباره</button></div>}
           <div className="workspace-utilities"><span className="workspace-breadcrumb">فضای کاری <span>/</span> <b>{navItems.find(item=>item.id===view)?.label}</b></span><CombinedExportControl/></div>
           {loading && !dashboard ? <LoadingState /> : !dashboard ? <section className="panel app-load-error" role="alert"><AlertTriangle size={30}/><h1>ارتباط با سرویس محلی برقرار نشد</h1><p>{loadError || 'سرویس را اجرا کن و دوباره تلاش کن.'}</p><button className="primary-button" onClick={() => void loadAll()}><RefreshCw size={17}/> تلاش دوباره</button></section> : <ErrorBoundary key={view} label={navItems.find(item => item.id === view)?.label}>
@@ -479,12 +488,13 @@ export default function App() {
             {view === 'outreach' && <OutreachView leads={leads} preselectedRecipients={preselectedOutreach} onClearPreselected={clearPreselectedOutreach} onToast={(kind, text)=>setToast({kind, text})} onLeadsUpdated={()=>void loadAll(true)}/>}
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
-            {view === 'exports' && <ExportsView leads={leads} projects={projects} />}
+            {view === 'exports' && <ExportsView leads={leads} projects={projects} license={licenseInfo} onUpgrade={openUpgrade} />}
             {view === 'trust' && <TrustCenterView onToast={(kind, text)=>setToast({kind, text})} />}
             {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
           </ErrorBoundary>}
         </section>
       </main>
+      <UpgradeModal open={upgradeOpen} license={licenseInfo} context={upgradeContext} onClose={() => setUpgradeOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
 
       <nav className="mobile-bottom-nav" aria-label="ناوبری سریع موبایل">
         {([['analytics', 'نمای کلی', LayoutDashboard], ['dashboard', 'جست‌وجو', Radar], ['leads', 'سرنخ‌ها', Users], ['outreach', 'پیام‌رسان', MessageCircle]] as const).map(([id, label, Icon]) => (
@@ -1066,10 +1076,23 @@ function RunsView({ runs, onRefresh }: { runs: Run[]; onRefresh: () => void }) {
   </>;
 }
 
-function ExportsView({ leads, projects }: { leads: Lead[]; projects: Project[] }) {
+function ExportsView({ leads, projects, license, onUpgrade }: { leads: Lead[]; projects: Project[]; license: LicenseSnapshot | null; onUpgrade: (ctx: UpgradeContext) => void }) {
+  const isTrialLimited = (license?.normalizedPlan === 'trial' || license?.plan === 'trial') && leads.length > 25;
   return <>
     <PageHead eyebrow="تحویل دادهٔ واقعی" title="خروجی و گزارش" description="اکسل کلی از همهٔ بانک‌های محلی در بالای صفحه در دسترس است. خروجی فیلترشده را از بانک سرنخ‌ها بگیر." />
-    <div className="export-grid"><section className="panel export-card"><div className="export-icon csv"><FileSpreadsheet size={28} /></div><h3>بانک تماس‌های عمومی</h3><p>شماره‌ها به‌صورت متن ذخیره می‌شوند تا صفر اول در اکسل حفظ شود. شیت خلاصه گزارش، آدرس، لینک منبع، امتیاز و یادداشت پیگیری هم در XLSX می‌آیند.</p><div className="export-facts"><span>{faNumber(leads.length)} ردیف محلی</span><span>شمارهٔ کامل</span><span>شیت خلاصه آمار</span></div><div className="page-actions"><a href="/api/export.xlsx?summary=1" className="primary-button anchor-button"><Download size={18} /> اکسل بانک عمومی</a><a href="/api/export.csv" className="ghost-button anchor-button">CSV ساده</a></div></section>
+    {isTrialLimited && (
+      <div className="trial-countdown-banner expiring" style={{ marginBottom: 14 }} role="status">
+        <div className="trial-countdown-info">
+          <Sparkles size={17} />
+          <span>در دوره آزمایشی خروجی تا <b>۲۵ ردیف</b> فعال است (در بانک شما {faNumber(leads.length)} سرنخ وجود دارد). می‌توانید نمونه ۲۵ ردیفی بگیرید یا برای خروجی نامحدود ارتقا دهید.</span>
+        </div>
+        <div className="page-actions">
+          <a href="/api/export.xlsx?summary=1&trialSample=1" className="ghost-button anchor-button">دانلود نمونه ۲۵ ردیفی</a>
+          <button type="button" className="primary-button" onClick={() => onUpgrade({ reason: 'برای دانلود کامل تمام سرنخ‌ها در Excel/CSV، به پلن پایه (Basic) یا بالاتر ارتقا دهید.', initialPlan: 'basic', sampleExportUrl: '/api/export.xlsx?summary=1&trialSample=1' })}>ارتقا به نامحدود</button>
+        </div>
+      </div>
+    )}
+    <div className="export-grid"><section className="panel export-card"><div className="export-icon csv"><FileSpreadsheet size={28} /></div><h3>بانک تماس‌های عمومی</h3><p>شماره‌ها به‌صورت متن ذخیره می‌شوند تا صفر اول در اکسل حفظ شود. شیت خلاصه گزارش، آدرس، لینک منبع، امتیاز و یادداشت پیگیری هم در XLSX می‌آیند.</p><div className="export-facts"><span>{faNumber(leads.length)} ردیف محلی</span><span>شمارهٔ کامل</span><span>شیت خلاصه آمار</span></div><div className="page-actions"><a href={isTrialLimited ? '/api/export.xlsx?summary=1&trialSample=1' : '/api/export.xlsx?summary=1'} className="primary-button anchor-button"><Download size={18} /> {isTrialLimited ? 'اکسل نمونه ۲۵ ردیفی' : 'اکسل بانک عمومی'}</a><a href={isTrialLimited ? '/api/export.csv?trialSample=1' : '/api/export.csv'} className="ghost-button anchor-button">{isTrialLimited ? 'CSV نمونه' : 'CSV ساده'}</a>{isTrialLimited && <button type="button" className="ghost-button" onClick={() => onUpgrade({ reason: 'خروجی نامحدود Excel و CSV در پلن‌های Basic، Pro و Team فعال است.', initialPlan: 'basic' })}><Sparkles size={15}/> خروجی کامل</button>}</div></section>
       <section className="panel export-summary"><PanelTitle title="خلاصهٔ بانک عمومی" subtitle="شامل مخاطبان نقشه و اصناف ثبت‌شده" icon={Database} /><div className="summary-list"><div><span>تعداد ردیف‌های بارگیری‌شده</span><b>{faNumber(leads.length)}</b></div><div><span>شماره‌های یکتا</span><b>{faNumber(new Set(leads.map(lead => lead.phone).filter(Boolean)).size)}</b></div><div><span>امتیاز ۷۰ و بیشتر</span><b>{faNumber(leads.filter(lead => lead.score >= 70).length)}</b></div><div><span>پروژه‌ها</span><b>{faNumber(projects.length)}</b></div></div><p className="export-explanation">ردیف بدون شماره، مخاطب آمادهٔ تماس نیست. فایل کلی ممکن است جزئیات آگهی‌های بدون شماره را هم داشته باشد؛ ستون شماره وضعیت واقعی را نشان می‌دهد.</p></section></div>
   </>;
 }

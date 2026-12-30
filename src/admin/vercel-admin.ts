@@ -19,8 +19,17 @@ export type CustomerLicenseRecord = {
 };
 
 const BLOB_PATH = 'lead-radar-admin/licenses.json';
+const SALES_BLOB_PATH = 'lead-radar-admin/sales-config.json';
 const SESSION_COOKIE = 'lr_admin_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type AdminSalesConfig = {
+  brandName: string;
+  telegramUrl: string;
+  whatsappUrl: string;
+  phone: string;
+  supportNote: string;
+};
 
 function equalHex(a: string, b: string): boolean {
   if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
@@ -79,6 +88,47 @@ async function writeLicensesBlob(records: CustomerLicenseRecord[]): Promise<void
     const errText = await res.text().catch(() => '');
     throw new Error(`ذخیره در Vercel Blob ناموفق بود (${res.status}): ${errText}`);
   }
+}
+
+async function readSalesConfigBlob(): Promise<AdminSalesConfig> {
+  const fallback: AdminSalesConfig = {
+    brandName: 'رادار سرنخ (Lead Radar Studio)',
+    telegramUrl: '',
+    whatsappUrl: '',
+    phone: '',
+    supportNote: 'برای استعلام قیمت و دریافت کلید لایسنس با تیم فروش در ارتباط باشید.',
+  };
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  if (!token) return fallback;
+  const listRes = await fetch(`https://blob.vercel-storage.com?prefix=${encodeURIComponent(SALES_BLOB_PATH)}`, {
+    headers: { authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  if (!listRes.ok) return fallback;
+  const data = (await listRes.json()) as { blobs?: Array<{ pathname: string; url: string }> };
+  const found = data.blobs?.find((b) => b.pathname === SALES_BLOB_PATH);
+  if (!found) return fallback;
+  const fileRes = await fetch(found.url, { cache: 'no-store' });
+  if (!fileRes.ok) return fallback;
+  const parsed = (await fileRes.json().catch(() => ({}))) as Partial<AdminSalesConfig>;
+  return { ...fallback, ...parsed };
+}
+
+async function writeSalesConfigBlob(cfg: AdminSalesConfig): Promise<void> {
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  if (!token) throw new Error('BLOB_READ_WRITE_TOKEN تنظیم نشده است.');
+  const res = await fetch(`https://blob.vercel-storage.com/${SALES_BLOB_PATH}`, {
+    method: 'PUT',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json; charset=utf-8',
+      'x-api-version': '7',
+      'x-add-random-suffix': '0',
+      'x-allow-overwrite': '1',
+    },
+    body: JSON.stringify(cfg, null, 2),
+  });
+  if (!res.ok) throw new Error(`ذخیره تنظیمات فروش در Blob ناموفق بود (${res.status})`);
 }
 
 function normalizeHwid(input: string): string {
@@ -213,6 +263,7 @@ function renderAdminHtml(): string {
     async function loadCustomers() {
       const data = await api('/api/admin/customers');
       state.items = data.items || [];
+      state.sales = data.sales || {};
     }
 
     function esc(v) {
@@ -274,9 +325,13 @@ function renderAdminHtml(): string {
                 <label>نام مشتری / شرکت<input id="f_customer" required placeholder="مثلاً شرکت آلفا" /></label>
                 <label>شماره تماس / تلگرام<input id="f_phone" dir="ltr" placeholder="0912..." /></label>
                 <label class="wide">کد سخت‌افزاری مشتری (HWID)<input id="f_hwid" dir="ltr" required placeholder="LRHW-..." /></label>
-                <label>پلن<select id="f_plan"><option value="pro">حرفه‌ای (PRO)</option><option value="enterprise">سازمانی (Enterprise)</option><option value="standard">استاندارد</option><option value="trial">آزمایشی</option></select></label>
-                <label>مدت اعتبار<select id="f_days"><option value="365">۱ ساله (۳۶۵ روز)</option><option value="90">۳ ماهه (۹۰ روز)</option><option value="30">۱ ماهه (۳۰ روز)</option><option value="7">تست ۷ روزه</option><option value="lifetime">دائمی (Lifetime)</option></select></label>
-                <label class="wide">یادداشت (اختیاری)<input id="f_note" placeholder="مبلغ پرداختی یا توضیحات..." /></label>
+                <label>پلن<select id="f_plan"><option value="basic">پایه (Basic)</option><option value="pro" selected>حرفه‌ای (Pro)</option><option value="team">تیمی (Team)</option><option value="trial">آزمایشی (Trial)</option></select></label>
+                <label>مدت اعتبار<select id="f_days"><option value="365">۱ ساله (۳۶۵ روز)</option><option value="90">۳ ماهه (۹۰ روز)</option><option value="30">۱ ماهه (۳۰ روز)</option><option value="14">تست ۱۴ روزه (Trial)</option><option value="7">تست ۷ روزه (Trial پیش‌فرض)</option><option value="lifetime">دائمی (Lifetime)</option></select></label>
+                <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn-ghost" id="btn_quick_trial_7">انتخاب سریع: تست ۷ روزه</button>
+                  <button type="button" class="btn-ghost" id="btn_quick_trial_14">انتخاب سریع: تست ۱۴ روزه</button>
+                </div>
+                <label class="wide">یادداشت (اختیاری)<input id="f_note" placeholder="توضیحات یا کانال فروش..." /></label>
                 <div class="wide"><button class="btn-primary" type="submit">ساخت و ثبت لایسنس</button></div>
               </form>
               <div id="issued_box" class="issued-box">
@@ -289,22 +344,30 @@ function renderAdminHtml(): string {
             </section>
 
             <section class="card">
-              <h2 style="margin:0 0 10px;font-size:16px">لینک‌های مستقیم دانلود برنامه (GitHub Releases)</h2>
+              <h2 style="margin:0 0 10px;font-size:16px">کانال فروش و استعلام قیمت</h2>
+              <p class="sub">این لینک‌ها در پنجره ارتقا و صفحه فعال‌سازی مشتریان نمایش داده می‌شوند.</p>
+              <form class="form-grid" id="sales_form" style="margin-top:8px">
+                <label class="wide">لینک تلگرام فروش (https://t.me/...)<input id="s_telegram" dir="ltr" placeholder="https://t.me/your_sales" value="\${esc(state.sales?.telegramUrl || '')}" /></label>
+                <label class="wide">لینک واتساپ فروش (https://wa.me/...)<input id="s_whatsapp" dir="ltr" placeholder="https://wa.me/98912..." value="\${esc(state.sales?.whatsappUrl || '')}" /></label>
+                <label>تلفن تماس<input id="s_phone" dir="ltr" placeholder="0912..." value="\${esc(state.sales?.phone || '')}" /></label>
+                <div style="display:flex;align-items:end"><button class="btn-ok" type="submit">ذخیره کانال فروش</button></div>
+              </form>
+              <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
+              <h2 style="margin:0 0 10px;font-size:15px">لینک‌های مستقیم دانلود برنامه (GitHub Releases)</h2>
               <p class="sub">نصاب سبک (Stub) بدون سورس اصلی است و پس از وارد کردن لایسنس، نسخه رمزنگاری‌شده را دانلود می‌کند.</p>
               <div class="dl-row">
                 <a class="btn btn-primary" href="https://github.com/adib-rahamani-dev/lead-radar-releases/releases/latest" target="_blank" rel="noopener noreferrer">صفحه آخرین نسخه (Releases)</a>
               </div>
-              <p class="sub" style="margin-top:14px">برای اعمال لایسنس‌های ابطال‌شده روی نسخه بعدی، لیست ابطال از <code>/api/public/revocations</code> قابل دریافت است.</p>
+              <p class="sub" style="margin-top:10px">لیست ابطال: <code>/api/public/revocations</code></p>
               <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
-              <h3 style="margin:0 0 8px;font-size:14.5px">اتصال هوش مصنوعی ابری (میوز / متا / GPT)</h3>
-              <p class="sub">آدرس OpenAPI: <code dir="ltr">\${esc(location.origin)}/api/openapi.json</code></p>
+              <h3 style="margin:0 0 8px;font-size:14.5px">اتصال هوش مصنوعی ابری (اختیاری)</h3>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
                 <button type="button" class="btn-primary" id="btn_rotate_cloud">تولید / تغییر کلید API ابری</button>
                 <a class="btn btn-ghost" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI JSON</a>
               </div>
               <div id="cloud_key_box" class="issued-box" style="margin-top:10px">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <strong style="color:var(--green);font-size:12px">کلید API ابری (هم در برنامه ویندوز و هم در میوز/متا وارد کنید):</strong>
+                  <strong style="color:var(--green);font-size:12px">کلید API ابری:</strong>
                   <button type="button" class="btn-ok" id="btn_copy_cloud">کپی کلید</button>
                 </div>
                 <code id="cloud_key_val"></code>
@@ -343,6 +406,15 @@ function renderAdminHtml(): string {
       document.getElementById('btn_refresh')?.addEventListener('click', refreshList);
       document.getElementById('btn_logout')?.addEventListener('click', doLogout);
       document.getElementById('issue_form')?.addEventListener('submit', issueLicense);
+      document.getElementById('sales_form')?.addEventListener('submit', saveSalesConfig);
+      document.getElementById('btn_quick_trial_7')?.addEventListener('click', () => {
+        const p = document.getElementById('f_plan'); const d = document.getElementById('f_days');
+        if (p) p.value = 'trial'; if (d) d.value = '7';
+      });
+      document.getElementById('btn_quick_trial_14')?.addEventListener('click', () => {
+        const p = document.getElementById('f_plan'); const d = document.getElementById('f_days');
+        if (p) p.value = 'trial'; if (d) d.value = '14';
+      });
       document.getElementById('btn_copy_issued')?.addEventListener('click', copyIssued);
       document.getElementById('btn_rotate_cloud')?.addEventListener('click', rotateCloudKey);
       document.getElementById('btn_copy_cloud')?.addEventListener('click', () => copyText(document.getElementById('cloud_key_val')?.textContent || ''));
@@ -369,6 +441,22 @@ function renderAdminHtml(): string {
           if (lid) toggleRevoke(lid, revoke);
         });
       });
+    }
+
+    async function saveSalesConfig(e) {
+      e.preventDefault();
+      try {
+        const res = await api('/api/admin/sales-config', {
+          method: 'POST',
+          body: JSON.stringify({
+            telegramUrl: document.getElementById('s_telegram').value,
+            whatsappUrl: document.getElementById('s_whatsapp').value,
+            phone: document.getElementById('s_phone').value,
+          }),
+        });
+        state.sales = res.config;
+        alert('تنظیمات کانال فروش ذخیره شد.');
+      } catch (err) { alert(err.message); }
     }
 
     async function doLogin(e) {
@@ -528,12 +616,35 @@ export function createVercelAdminApp(): express.Express {
 
   app.use('/api/admin', requireAdmin);
 
+  app.get('/api/public/sales-config', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await readSalesConfigBlob());
+  });
+
   app.get('/api/admin/customers', async (_req, res) => {
     try {
-      const items = await readLicensesBlob();
-      res.json({ items });
+      const [items, sales] = await Promise.all([readLicensesBlob(), readSalesConfigBlob()]);
+      res.json({ items, sales });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خواندن اطلاعات ناموفق بود.' });
+    }
+  });
+
+  app.post('/api/admin/sales-config', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const current = await readSalesConfigBlob();
+      const next: AdminSalesConfig = {
+        brandName: String(b.brandName ?? current.brandName).trim().slice(0, 120) || current.brandName,
+        telegramUrl: String(b.telegramUrl ?? current.telegramUrl).trim().slice(0, 300),
+        whatsappUrl: String(b.whatsappUrl ?? current.whatsappUrl).trim().slice(0, 300),
+        phone: String(b.phone ?? current.phone).trim().slice(0, 40),
+        supportNote: String(b.supportNote ?? current.supportNote).trim().slice(0, 400),
+      };
+      await writeSalesConfigBlob(next);
+      res.json({ ok: true, config: next });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'ذخیره تنظیمات فروش انجام نشد.' });
     }
   });
 
@@ -549,8 +660,14 @@ export function createVercelAdminApp(): express.Express {
       const hwidHash = normalizeHwid(String(b.hwid ?? ''));
       const customer = String(b.customer ?? '').trim();
       if (customer.length < 2) throw new Error('نام مشتری را وارد کنید.');
-      const plan = (['trial', 'standard', 'pro', 'enterprise'].includes(String(b.plan)) ? String(b.plan) : 'pro') as LicensePlan;
-      const rawDays = String(b.days ?? '365');
+      const rawPlan = String(b.plan ?? 'pro').trim().toLowerCase();
+      const plan = (
+        rawPlan === 'standard' ? 'basic'
+          : rawPlan === 'enterprise' ? 'team'
+            : ['trial', 'basic', 'pro', 'team'].includes(rawPlan) ? rawPlan
+              : 'pro'
+      ) as LicensePlan;
+      const rawDays = String(b.days ?? (plan === 'trial' ? '7' : '365'));
       let days: number | null = null;
       if (rawDays !== 'lifetime') {
         const parsed = Number(rawDays);

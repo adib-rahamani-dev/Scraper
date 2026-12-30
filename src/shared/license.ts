@@ -1,6 +1,6 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from 'node:crypto';
 
-export type LicensePlan = 'trial' | 'standard' | 'pro' | 'enterprise';
+export type LicensePlan = 'trial' | 'basic' | 'pro' | 'team' | 'standard' | 'enterprise';
 
 export type LicensePayload = {
   v: 1;
@@ -12,12 +12,12 @@ export type LicensePayload = {
   expiresAt: string | null;
   maxOfflineDays: number;
   features: string[];
-  wrappedCmk: string; // base64(iv[12] + tag[16] + ciphertext) encrypted with HKDF(hwidHash, lid)
+  wrappedCmk: string; // base64(iv[12] + tag[16] + ciphertext) encrypted with SHA-256(salt, hwidHash, lid)
 };
 
 export type LicenseTrustConfig = {
   format: 'lead-radar-license-trust-v1';
-  licensePublicKey: string; // Ed25519 SPKI PEM
+  licensePublicKey: string; // RSA-2048 SPKI PEM
   licenseServerUrl?: string;
 };
 
@@ -307,9 +307,9 @@ export function signClockAnchor(timestampMs: number, hwidHash: string): string {
 
 export function verifyClockAnchor(raw: string, hwidHash: string): number | null {
   const [ts, mac] = raw.trim().split('.');
-  if (!ts || !mac || !/^\d+$/.test(ts)) return null;
+  if (!ts || !mac || !/^\d+$/.test(ts) || !/^[0-9a-f]{64}$/i.test(mac)) return null;
   const expected = createHmac('sha256', `${CLOCK_HMAC_SALT}::${hwidHash}`).update(ts).digest('hex');
-  if (mac !== expected) return null;
+  if (!timingSafeEqual(Buffer.from(mac, 'hex'), Buffer.from(expected, 'hex'))) return null;
   const parsed = Number(ts);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
