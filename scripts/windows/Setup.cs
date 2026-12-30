@@ -34,7 +34,8 @@ class Setup : Form {
     desktop.Text="میان‌بر روی دسکتاپ";desktop.Checked=true;desktop.SetBounds(25,145,435,28);desktop.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
     launch.Text="پس از نصب، پنجرهٔ فعال‌سازی و برنامه باز شود";launch.Checked=true;launch.SetBounds(25,177,435,28);launch.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
     extension.Text="راهنمای کوتاه اتصال اول افزونهٔ Chrome نمایش داده شود";extension.Checked=true;extension.SetBounds(25,209,470,28);extension.ForeColor=System.Drawing.Color.FromArgb(226,232,240);
-    status.Text="نصب برای کاربر فعلی؛ بدون دسترسی مدیر.";status.SetBounds(25,251,435,30);status.ForeColor=System.Drawing.Color.FromArgb(148,163,184);
+    var detectedChrome=ChromePath();
+    status.Text=detectedChrome!=null?"✓ مرورگر Google Chrome شناسایی شد؛ نصب برای کاربر فعلی (بدون دسترسی مدیر).":"⚠ Google Chrome یافت نشد — پس از نصب، مرورگر Chrome را نصب کنید.";status.SetBounds(25,251,470,30);status.ForeColor=detectedChrome!=null?System.Drawing.Color.FromArgb(52,211,153):System.Drawing.Color.FromArgb(251,191,36);
     progress.SetBounds(25,287,470,12);install.Text="نصب و آماده‌سازی";install.SetBounds(300,316,195,40);install.BackColor=System.Drawing.Color.FromArgb(99,102,241);install.ForeColor=System.Drawing.Color.White;install.FlatStyle=FlatStyle.Flat;install.FlatAppearance.BorderSize=0;install.Click+=async(s,e)=>await Install();
     Controls.AddRange(new Control[]{heading,description,desktop,launch,extension,status,progress,install});FormClosing+=(s,e)=>{if(working)e.Cancel=true;};
     Shown+=async(s,e)=>await Install();
@@ -156,7 +157,7 @@ class Setup : Form {
         }
         if(!ready)throw new Exception("پنل هنوز آماده نیست؛ گزارش اجرا را از آیکون کنار ساعت بررسی و دوباره تلاش کنید.");
         if(ChromePath()==null)throw new Exception("برای اتصال افزونه، Google Chrome باید نصب باشد.");
-        OpenChrome("http://127.0.0.1:4300/?setup=connect");Close();
+        OpenChrome("http://127.0.0.1:4300/?setup=guided");Close();
       }catch(Exception error){MessageBox.Show(error.Message,"اتصال کامل نشد");connect.Enabled=true;connect.Text="۳. نصب کردم؛ اتصال خودکار به پنل";}
     };
     var later=new Button{Text="بعداً؛ نصب تمام است",Left=25,Top=425,Width=470,Height=30,FlatStyle=FlatStyle.Flat,BackColor=System.Drawing.Color.FromArgb(15,23,42),ForeColor=System.Drawing.Color.FromArgb(148,163,184)};later.Click+=(s,e)=>Close();

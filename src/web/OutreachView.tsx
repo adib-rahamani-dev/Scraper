@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, Clock, ExternalLink, ListChecks, LoaderCircle, MessageCircle,
+  AlertTriangle, Ban, CheckCircle2, Clock, ExternalLink, ListChecks, LoaderCircle, MessageCircle,
   Pause, Play, Plus, RefreshCw, Send, Shield, SkipForward, Sparkles, Square, Trash2, Users, Wand2, X,
 } from 'lucide-react';
 import type { Lead } from '../shared/types';
 import {
   normalizeIranMobile, renderOutreachMessage,
-  type MessengerMeta, type MessengerPlatform, type OutreachCampaign, type OutreachItem, type OutreachRecipientInput, type OutreachTemplate,
+  type BlacklistEntry, type MessengerMeta, type MessengerPlatform, type OutreachCampaign, type OutreachItem, type OutreachRecipientInput, type OutreachTemplate,
 } from '../shared/outreach';
 
 type PlatformWithStatus = MessengerMeta & {
@@ -62,6 +62,10 @@ export default function OutreachView({
   const [selectedPlatform, setSelectedPlatform] = useState<MessengerPlatform>('whatsapp');
   const [templates, setTemplates] = useState<OutreachTemplate[]>([]);
   const [campaigns, setCampaigns] = useState<OutreachCampaign[]>([]);
+  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
+  const [blacklistPhone, setBlacklistPhone] = useState('');
+  const [blacklistReason, setBlacklistReason] = useState('');
+  const [firstMessageApproved, setFirstMessageApproved] = useState(false);
   const [activeCampaign, setActiveCampaign] = useState<CampaignDetail | null>(null);
 
   const [campaignName, setCampaignName] = useState('');
@@ -101,14 +105,16 @@ export default function OutreachView({
 
   const loadMeta = async () => {
     try {
-      const [pRes, tRes, cRes] = await Promise.all([
+      const [pRes, tRes, cRes, bRes] = await Promise.all([
         api<{ platforms: PlatformWithStatus[] }>('/api/outreach/platforms'),
         api<OutreachTemplate[]>('/api/outreach/templates'),
         api<OutreachCampaign[]>('/api/outreach/campaigns'),
+        api<BlacklistEntry[]>('/api/outreach/blacklist').catch(() => [] as BlacklistEntry[]),
       ]);
       setPlatforms(pRes.platforms);
       setTemplates(tRes);
       setCampaigns(cRes);
+      setBlacklist(bRes);
       if (!activeCampaignIdRef.current && cRes.length > 0) {
         const running = cRes.find((c) => c.status === 'running' || c.status === 'paused') ?? cRes[0]!;
         const seq = ++switchSeqRef.current;
@@ -241,15 +247,19 @@ export default function OutreachView({
       onToast('error', 'ابتدا مخاطبان را از بانک سرنخ‌ها بارگذاری یا شماره‌ها را وارد کنید.');
       return;
     }
-    const safeMin = clampInt(minDelaySec, 5, 300, 18);
-    const safeMax = clampInt(Math.max(safeMin, maxDelaySec), 5, 360, Math.max(safeMin, 35));
-    const safeBatch = clampInt(batchSize, 3, 100, 15);
-    const safePause = clampInt(batchPauseSec, 10, 900, 90);
-    const safeDaily = clampInt(dailyLimit, 1, 500, 80);
+    if (autoStart && !firstMessageApproved) {
+      onToast('error', 'برای شروع ارسال پیام اول به سرنخ‌ها، ابتدا تیک بررسی و تأیید انسانی پیش‌نمایش پیام را بزنید.');
+      return;
+    }
+    const safeMin = clampInt(minDelaySec, 18, 300, 18);
+    const safeMax = clampInt(Math.max(safeMin, maxDelaySec), 18, 360, Math.max(safeMin, 35));
+    const safeBatch = clampInt(batchSize, 3, 50, 15);
+    const safePause = clampInt(batchPauseSec, 30, 900, 90);
+    const safeDaily = clampInt(dailyLimit, 1, 80, 80);
     setBusy(true);
     try {
       const seq = ++switchSeqRef.current;
-      const detail = await api<CampaignDetail>('/api/outreach/campaigns', {
+      const detail = await api<CampaignDetail & { blacklistedCount?: number }>('/api/outreach/campaigns', {
         method: 'POST',
         body: JSON.stringify({
           name: campaignName.trim() || `${currentPlatform?.label || selectedPlatform} · ${new Date().toLocaleDateString('fa-IR')}`,
@@ -261,17 +271,62 @@ export default function OutreachView({
           batchSize: safeBatch,
           batchPauseMs: safePause * 1000,
           dailyLimit: safeDaily,
+          firstMessageApproved,
           autoStart,
         }),
       });
       if (seq === switchSeqRef.current) setActiveCampaign(detail);
       setCampaigns((prev) => [detail.campaign, ...prev]);
       setCampaignName('');
-      onToast('ok', autoStart ? 'صف ارسال پیام شروع شد!' : 'کمپین در پیش‌نویس ساخته شد.');
+      const blMsg = detail.blacklistedCount ? ` (${detail.blacklistedCount.toLocaleString('fa-IR')} شماره به‌دلیل لیست سیاه حذف شد)` : '';
+      onToast('ok', (autoStart ? 'صف ارسال ایمن شروع شد!' : 'کمپین در پیش‌نویس ساخته شد.') + blMsg);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ساخت کمپین ناموفق بود.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const approveActiveCampaign = async () => {
+    if (!activeCampaign) return;
+    setBusy(true);
+    try {
+      const detail = await api<CampaignDetail>(`/api/outreach/campaigns/${activeCampaign.campaign.id}/approve`, {
+        method: 'POST',
+        body: '{}',
+      });
+      setActiveCampaign(detail);
+      onToast('ok', 'متن پیام اول برای مخاطبان در صف این کمپین تأیید انسانی شد.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'تأیید پیام‌ها انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addBlacklistEntry = async () => {
+    if (!blacklistPhone.trim()) return;
+    try {
+      const entry = await api<BlacklistEntry>('/api/outreach/blacklist', {
+        method: 'POST',
+        body: JSON.stringify({ phone: blacklistPhone.trim(), reason: blacklistReason.trim() || 'درخواست لغو اشتراک', source: 'manual' }),
+      });
+      setBlacklist((prev) => [entry, ...prev.filter((b) => b.phone !== entry.phone)]);
+      setBlacklistPhone('');
+      setBlacklistReason('');
+      onToast('ok', `شماره ${entry.phone} در لیست سیاه دائمی ثبت شد.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ثبت در لیست سیاه انجام نشد.');
+    }
+  };
+
+  const removeBlacklistEntry = async (phone: string) => {
+    try {
+      await api(`/api/outreach/blacklist/${encodeURIComponent(phone)}`, { method: 'DELETE' });
+      setBlacklist((prev) => prev.filter((b) => b.phone !== phone));
+      onToast('ok', `شماره ${phone} از لیست سیاه خارج شد.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'حذف از لیست سیاه انجام نشد.');
     }
   };
 
@@ -329,9 +384,9 @@ export default function OutreachView({
     <div className="outreach-studio">
       <div className="page-head">
         <div>
-          <p>اتوماسیون بازاریابی و پیگیری مستقیم</p>
-          <h1>استودیو ارسال پیام پیام‌رسان‌ها</h1>
-          <span>متن آماده با متغیرهای هوشمند بسازید، پیام‌رسان وب را باز کنید و شماره‌ها را نوبتی با تاخیر انسانی پیام‌رسانی کنید.</span>
+          <p>پیگیری هدفمند با تأیید انسانی و رعایت سقف روزانه</p>
+          <h1>استودیو پیام‌رسانی ایمن</h1>
+          <span>متن شخصی‌سازی‌شده را بررسی و تأیید کنید، سپس با فاصله انسانی و احترام به لیست سیاه به کسب‌وکارها پیام دهید.</span>
         </div>
         <div className="page-actions">
           <button type="button" className="ghost-button" onClick={() => void loadMeta()}>
@@ -516,56 +571,104 @@ export default function OutreachView({
         </section>
       </div>
 
-      {/* Step 4: Rate Limit & Launch */}
+      {/* Step 4: Rate Limit, Human Approval & Launch */}
       <section className="panel outreach-launch-bar">
         <div className="outreach-safety-grid">
           <label>
             <span>نام کمپین</span>
-            <input type="text" value={campaignName} onChange={(e) => setCampaignName(e.target.value)} placeholder={`ارسال ${currentPlatform?.label || ''}`} />
+            <input type="text" value={campaignName} onChange={(e) => setCampaignName(e.target.value)} placeholder={`پیام‌رسانی ${currentPlatform?.label || ''}`} />
           </label>
           <label>
-            <span>حداقل تاخیر (ثانیه)</span>
-            <input type="number" min={5} max={300} value={minDelaySec} onChange={(e) => setMinDelaySec(Number(e.target.value))} />
+            <span>حداقل تاخیر (۱۸ تا ۳۰۰ ث)</span>
+            <input type="number" min={18} max={300} value={Math.max(18, minDelaySec)} onChange={(e) => setMinDelaySec(Number(e.target.value))} />
           </label>
           <label>
-            <span>حداکثر تاخیر (ثانیه)</span>
-            <input type="number" min={5} max={360} value={maxDelaySec} onChange={(e) => setMaxDelaySec(Number(e.target.value))} />
+            <span>حداکثر تاخیر (۱۸ تا ۳۶۰ ث)</span>
+            <input type="number" min={18} max={360} value={Math.max(18, maxDelaySec)} onChange={(e) => setMaxDelaySec(Number(e.target.value))} />
           </label>
           <label>
-            <span>استراحت هر N پیام</span>
-            <input type="number" min={3} max={100} value={batchSize} onChange={(e) => setBatchSize(Number(e.target.value))} />
+            <span>استراحت هر N پیام (تا ۵۰)</span>
+            <input type="number" min={3} max={50} value={Math.min(50, batchSize)} onChange={(e) => setBatchSize(Number(e.target.value))} />
           </label>
           <label>
-            <span>مدت استراحت (ثانیه)</span>
-            <input type="number" min={10} max={900} value={batchPauseSec} onChange={(e) => setBatchPauseSec(Number(e.target.value))} />
+            <span>مدت استراحت (۳۰ تا ۹۰۰ ث)</span>
+            <input type="number" min={30} max={900} value={Math.max(30, batchPauseSec)} onChange={(e) => setBatchPauseSec(Number(e.target.value))} />
           </label>
           <label>
-            <span>سقف روزانه</span>
-            <input type="number" min={1} max={500} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} />
+            <span>سقف روزانه (تا ۸۰)</span>
+            <input type="number" min={1} max={80} value={Math.min(80, dailyLimit)} onChange={(e) => setDailyLimit(Number(e.target.value))} />
           </label>
         </div>
+
+        <label className="backoff-toggle" style={{ marginTop: '12px', marginBottom: '12px' }}>
+          <input
+            type="checkbox"
+            checked={firstMessageApproved}
+            onChange={(e) => setFirstMessageApproved(e.target.checked)}
+          />
+          <span>پیش‌نمایش اولین پیام را بررسی و تأیید می‌کنم؛ همچنین می‌دانم شماره‌های ثبت‌شده در لیست سیاه / لغو اشتراک به‌صورت خودکار حذف می‌شوند.</span>
+        </label>
 
         <div className="outreach-launch-actions">
           <div className="safety-note">
             <Shield size={16} />
-            <span>تاخیر تصادفی انسانی + استراحت دسته‌ای برای جلوگیری از محدودیت حساب ({currentPlatform?.label})</span>
+            <span>بدون ارسال انبوه کورکورانه: تأیید انسانی پیام اول + لیست سیاه دائمی + سقف روزانه ({currentPlatform?.label})</span>
           </div>
           <div className="page-actions">
             <button type="button" className="ghost-button" disabled={busy || !selectedRecipients.length} onClick={() => void createAndStart(false)}>
               ذخیره پیش‌نویس
             </button>
-            <button type="button" className="primary-button" disabled={busy || !selectedRecipients.length} onClick={() => void createAndStart(true)}>
+            <button type="button" className="primary-button" disabled={busy || !selectedRecipients.length || !firstMessageApproved} onClick={() => void createAndStart(true)}>
               {busy ? <LoaderCircle size={17} className="spin" /> : <Send size={17} />}
-              شروع ارسال خودکار ({selectedRecipients.length.toLocaleString('fa-IR')} نفر)
+              شروع پیام‌رسانی ایمن ({selectedRecipients.length.toLocaleString('fa-IR')} نفر)
             </button>
           </div>
         </div>
       </section>
 
+      {/* Opt-out / Blacklist Manager */}
+      <section className="panel outreach-box" aria-label="لیست سیاه و لغو اشتراک">
+        <div className="outreach-sec-head">
+          <strong><Ban size={17} /> لیست سیاه / لغو اشتراک ({blacklist.length.toLocaleString('fa-IR')} شماره)</strong>
+          <small>هر شماره‌ای که در این لیست باشد در هیچ کمپین یا API‌ای پیام دریافت نمی‌کند.</small>
+        </div>
+        <div className="outreach-filter-row" style={{ marginTop: '10px' }}>
+          <input
+            type="text"
+            dir="ltr"
+            value={blacklistPhone}
+            onChange={(e) => setBlacklistPhone(e.target.value)}
+            placeholder="09123456789"
+          />
+          <input
+            type="text"
+            value={blacklistReason}
+            onChange={(e) => setBlacklistReason(e.target.value)}
+            placeholder="دلیل (مثلاً درخواست لغو اشتراک)"
+          />
+          <button type="button" className="ghost-button" onClick={() => void addBlacklistEntry()} disabled={!blacklistPhone.trim()}>
+            <Plus size={15} /> افزودن به لیست سیاه
+          </button>
+        </div>
+        {blacklist.length > 0 && (
+          <div className="recipient-mini-list" style={{ marginTop: '10px' }}>
+            {blacklist.slice(0, 20).map((b) => (
+              <span key={b.phone} className="recipient-pill">
+                <b dir="ltr">{b.phone}</b>
+                <small>{b.reason || 'لغو اشتراک'}</small>
+                <button type="button" className="text-button" onClick={() => void removeBlacklistEntry(b.phone)} title="حذف از لیست سیاه">
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Active Queue & History */}
       <div className="outreach-monitor-grid">
         <section className="panel outreach-campaigns-list">
-          <strong>کمپین‌های ارسال پیام</strong>
+          <strong>کمپین‌های پیام‌رسانی ایمن</strong>
           {campaigns.length ? (
             <div className="campaign-mini-items">
               {campaigns.map((c) => (
@@ -591,7 +694,7 @@ export default function OutreachView({
               ))}
             </div>
           ) : (
-            <p className="outreach-muted-hint">هنوز کمپین ارسالی ساخته نشده است.</p>
+            <p className="outreach-muted-hint">هنوز کمپینی ساخته نشده است.</p>
           )}
         </section>
 
@@ -604,6 +707,11 @@ export default function OutreachView({
                   <p>{activeCamp.lastMessage || campaignStatusLabel[activeCamp.status]}</p>
                 </div>
                 <div className="page-actions">
+                  {activeCampaign.items.some((i) => i.status === 'pending' && !i.approvedByHuman) && (
+                    <button type="button" className="ghost-button" disabled={busy} onClick={() => void approveActiveCampaign()}>
+                      <CheckCircle2 size={15} /> تأیید انسانی پیام‌های صف
+                    </button>
+                  )}
                   {activeCamp.status === 'running' ? (
                     <button type="button" className="ghost-button" disabled={busy} onClick={() => void controlCampaign('pause')}>
                       <Pause size={15} /> مکث
@@ -677,8 +785,8 @@ export default function OutreachView({
           ) : (
             <div className="outreach-empty-console">
               <MessageCircle size={34} />
-              <h3>کنسول صف ارسال پیام</h3>
-              <p>یک کمپین بسازید تا پیشرفت ارسال زنده، پیام‌های شخصی‌سازی‌شده و همگام‌سازی خودکار با CRM را اینجا ببینید.</p>
+              <h3>کنسول صف پیام‌رسانی ایمن</h3>
+              <p>یک کمپین بسازید تا پیشرفت ارسال، تأیید انسانی پیام‌ها و همگام‌سازی خودکار با CRM را اینجا ببینید.</p>
             </div>
           )}
         </section>

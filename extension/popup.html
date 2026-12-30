@@ -71,7 +71,7 @@
         <input name="district" maxlength="80" placeholder="مثلاً پونک">
       </label>
       <label>حداکثر آگهی بارگذاری‌شده
-        <input name="limit" type="number" min="1" max="100" value="20">
+        <input name="limit" type="number" min="1" max="20" value="20">
       </label>
       <details>
         <summary>لینک و فیلترهای دقیق‌تر</summary>
@@ -90,14 +90,14 @@
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M12 5v14M5 12h14"/>
       </svg>
-      ثبت سریع و خودکار
+      ثبت سریع و ایمن
     </summary>
     <div class="section-stack">
       <button id="capture-active" type="button">ثبت از برگهٔ فعلی (آگهی / نقشه)</button>
       <div class="toggle-list">
         <label class="toggle-row">
-          <input id="toggle-auto-ad" type="checkbox" checked>
-          <span>ثبت خودکار تماس آگهی (دیوار / شیپور)</span>
+          <input id="toggle-auto-ad" type="checkbox">
+          <span>ثبت خودکار تماس آگهی (خاموش در پیش‌فرض)</span>
         </label>
         <label class="toggle-row">
           <input id="toggle-auto-map" type="checkbox">
@@ -132,31 +132,30 @@
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0"/>
       </svg>
-      کنترل سرعت و ریت‌لیمیت
+      کنترل سرعت ایمن و ریت‌لیمیت
     </summary>
     <div class="section-stack">
-      <div class="preset-grid" role="group" aria-label="حالت‌های آماده سرعت">
-        <button type="button" class="secondary speed-preset" data-preset="turbo" data-interval="3" data-hourly="120" data-max="50">توربو · ۳ث</button>
-        <button type="button" class="secondary speed-preset" data-preset="fast" data-interval="5" data-hourly="80" data-max="40">سریع · ۵ث</button>
-        <button type="button" class="secondary speed-preset" data-preset="balanced" data-interval="10" data-hourly="60" data-max="30">متعادل · ۱۰ث</button>
-        <button type="button" class="secondary speed-preset" data-preset="conservative" data-interval="25" data-hourly="20" data-max="15">محتاط · ۲۵ث</button>
+      <div class="preset-grid" role="group" aria-label="حالت‌های آماده سرعت ایمن">
+        <button type="button" class="secondary speed-preset" data-preset="standard" data-interval="30" data-hourly="20" data-max="20">استاندارد · ۳۰ث</button>
+        <button type="button" class="secondary speed-preset" data-preset="conservative" data-interval="45" data-hourly="15" data-max="15">محتاط · ۴۵ث</button>
+        <button type="button" class="secondary speed-preset" data-preset="safe" data-interval="60" data-hourly="10" data-max="10">فوق‌ایمن · ۶۰ث</button>
       </div>
       <form id="speed-form">
         <div class="speed-grid">
           <label>فاصله (ثانیه)
-            <input name="intervalSec" type="number" min="1" max="60" value="10" required>
+            <input name="intervalSec" type="number" min="30" max="60" value="30" required>
           </label>
           <label>سقف ساعتی
-            <input name="hourlyLimit" type="number" min="5" max="500" value="60" required>
+            <input name="hourlyLimit" type="number" min="5" max="20" value="20" required>
           </label>
           <label>حداکثر آگهی
-            <input name="maxAds" type="number" min="1" max="100" value="30" required>
+            <input name="maxAds" type="number" min="1" max="20" value="20" required>
           </label>
         </div>
         <div class="actions">
-          <button>اعمال سرعت</button>
-          <button id="reset-cooldown" type="button" class="secondary">ریست انتظار</button>
+          <button>اعمال سرعت ایمن</button>
         </div>
+        <small>برای حفظ امنیت حساب و احترام به سایت‌ها، فاصلهٔ کمتر از ۳۰ ثانیه و سقف بیش از ۲۰ درخواست/ساعت قفل است.</small>
       </form>
     </div>
   </details>

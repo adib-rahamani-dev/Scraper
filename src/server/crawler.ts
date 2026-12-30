@@ -3,6 +3,7 @@ import { extractPage, scoreLead } from './extractor.js';
 import { getProject, getRateLimitConfig, getRun, insertLead, setProjectStatus, updateRun } from './db.js';
 import { isBrowserOnlySourceUrl, isSafeCrawlPath, isSameSite, validatePublicUrl } from './policy.js';
 import { resolveAdapter } from './adapters.js';
+import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
 
 const activeJobs = new Map<number, AbortController>();
 const pendingJobs: number[] = [];
@@ -344,9 +345,17 @@ async function executeRun(runId: number, signal: AbortSignal): Promise<void> {
       if (queue.length && pagesScanned < project.maxPages) await wait(baseDelay + jitter, signal);
     }
     if (pagesScanned === 0) throw new Error(lastPageError ? `هیچ صفحه‌ای دریافت نشد — ${lastPageError}` : 'هیچ صفحه‌ای برای بررسی در دسترس نبود');
+    if (leadsFound > 0) {
+      recordSourceSuccess(adapter.id, { selectorTier: 'primary', itemsFound: leadsFound });
+    } else {
+      recordSourceFailure(adapter.id, 'در HTML عمومی این منبع شماره‌ای دیده نشد', 'empty-parse');
+    }
     updateRun(runId, { status: 'completed', progress: 100, pagesScanned, leadsFound, duplicatesSkipped, blockedPages, finishedAt: new Date().toISOString(), message: leadsFound ? 'خزش با موفقیت تکمیل شد' : 'اجرا کامل شد؛ در HTML عمومی این منبع شماره‌ای دیده نشد' });
   } catch (error) {
     const cancelled = signal.aborted || (error instanceof Error && error.message === 'cancelled');
+    if (!cancelled && !(error instanceof ManualSourceError)) {
+      recordSourceFailure(project.source, error, 'crawl-error');
+    }
     updateRun(runId, { status: cancelled ? 'cancelled' : error instanceof ManualSourceError ? 'skipped' : 'failed', progress: error instanceof ManualSourceError ? 100 : undefined, pagesScanned, leadsFound, duplicatesSkipped, blockedPages, finishedAt: new Date().toISOString(), message: cancelled ? 'اجرا توسط کاربر متوقف شد' : error instanceof Error ? error.message : 'خطای ناشناخته' });
   } finally {
     setProjectStatus(project.id, 'ready');

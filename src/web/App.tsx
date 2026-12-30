@@ -24,12 +24,24 @@ import { registerApiHandlers } from './api-client';
 import { safeHttpUrl, safeTelHref } from './url-safety';
 import { useSmartPoll } from './useSmartPoll';
 import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './LicenseGateView';
+import TrustCenterView from './TrustCenterView';
+import TrialBanner from './TrialBanner';
+import SourceHealthBanner from './SourceHealthBanner';
+import SystemHealthView from './SystemHealthView';
+import GrowthStudioView from './GrowthStudioView';
+import ProTeamStudioView from './ProTeamStudioView';
+import RetentionHubView from './RetentionHubView';
+import { AgentApiCard, GooglePlacesKeyCard } from './SettingsViewCards';
+import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
+import GuidedSetupModal from './GuidedSetupModal';
+import OnboardingWizard from './OnboardingWizard';
+import HelpCenterView from './HelpCenterView';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'growth' | 'proteam' | 'retention' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'health' | 'trust' | 'help' | 'settings';
 class AuthRequiredError extends Error {}
 class LicenseRequiredError extends Error {
   license: LicenseSnapshot | null;
@@ -83,6 +95,9 @@ const navGroups: NavGroup[] = [
     title: 'بانک داده و CRM',
     items: [
       { id: 'leads', label: 'بانک سرنخ‌ها', icon: Users },
+      { id: 'growth', label: 'استودیو رشد و فروش', icon: Sparkles },
+      { id: 'proteam', label: 'استودیو پرو و تیمی', icon: Users },
+      { id: 'retention', label: 'نگه‌داشت، موبایل و انطباق', icon: Star },
       { id: 'captured', label: 'بانک آگهی‌ها', icon: Database },
       { id: 'outreach', label: 'پیام‌رسان و ارسال', icon: MessageCircle },
     ],
@@ -93,13 +108,16 @@ const navGroups: NavGroup[] = [
       { id: 'ratelimit', label: 'کنترل ریت‌لیمیت', icon: Sliders },
       { id: 'runs', label: 'تاریخچه اجرا', icon: Activity },
       { id: 'exports', label: 'خروجی و گزارش', icon: FileSpreadsheet },
+      { id: 'health', label: 'سلامت سیستم و پشتیبانی', icon: Activity },
+      { id: 'trust', label: 'حریم خصوصی و اعتماد', icon: ShieldCheck },
+      { id: 'help', label: 'مرکز راهنما و آموزش', icon: CircleHelp },
       { id: 'settings', label: 'تنظیمات', icon: Settings },
     ],
   },
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
-const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'settings']);
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'growth', 'proteam', 'retention', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'health', 'trust', 'help', 'settings']);
 function readInitialView(): View {
   try {
     const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
@@ -130,6 +148,26 @@ export default function App() {
   const [licenseRequired, setLicenseRequired] = useState<LicenseSnapshot | null>(null);
   const [licenseLocked, setLicenseLocked] = useState(false);
   const [licenseInfo, setLicenseInfo] = useState<LicenseSnapshot | null>(null);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeContext, setUpgradeContext] = useState<UpgradeContext>({});
+  const [guidedSetupOpen, setGuidedSetupOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('setup') === 'guided';
+  });
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const clearDemoData = async () => {
+    try {
+      const res = await api<{ deletedLeads: number }>('/api/onboarding/clear-demo', { method: 'POST', body: '{}' });
+      await loadAll(true);
+      setToast({ kind: 'ok', text: `${res.deletedLeads.toLocaleString('fa-IR')} سرنخ نمونه با موفقیت پاک شد.` });
+    } catch (e) {
+      setToast({ kind: 'error', text: e instanceof Error ? e.message : 'پاک‌سازی داده نمونه انجام نشد.' });
+    }
+  };
+  const openUpgrade = (ctx: UpgradeContext | string = {}) => {
+    setUpgradeContext(typeof ctx === 'string' ? { reason: ctx } : ctx);
+    setUpgradeOpen(true);
+  };
   const [updateBanner, setUpdateBanner] = useState<{ available: boolean; latestVersion: string } | null>(null);
   const [preselectedOutreach, setPreselectedOutreach] = useState<OutreachRecipientInput[]>([]);
   const [loginPassword, setLoginPassword] = useState('');
@@ -455,6 +493,14 @@ export default function App() {
               <Sliders size={14} />
               <span>{rateLimit ? `${faNumber(Math.round(rateLimit.browserIntervalMs / 1000))}ث · ${faNumber(rateLimit.hourlyBrowserLimit)}/س` : 'ریت‌لیمیت'}</span>
             </button>
+            <button type="button" className="rate-pill-btn" onClick={() => setWizardOpen(true)} title="راهنمای شروع سریع در ۴ قدم">
+              <Sparkles size={14} />
+              <span>شروع سریع</span>
+            </button>
+            <button type="button" className="rate-pill-btn" onClick={() => setGuidedSetupOpen(true)} title="بررسی سلامت سیستم و نصب هدایت‌شده افزونه">
+              <ShieldCheck size={14} />
+              <span>سلامت سیستم</span>
+            </button>
             <button type="button" className="icon-btn cmd-trigger" onClick={() => { setCmdQuery(''); setCmdOpen(true); }} title="دسترسی سریع (Ctrl+K)" aria-label="دسترسی سریع"><Command size={18} /></button>
             <div className={`live-pill ${loadError ? 'offline' : ''}`} title={loadError || (refreshedAt ? `آخرین به‌روزرسانی: ${faDate(refreshedAt)}` : 'در حال بررسی ارتباط محلی')}><i />{loadError ? 'ارتباط محلی قطع است' : dashboard ? 'دادهٔ محلی متصل' : 'در حال اتصال…'}</div>
             <button type="button" className="icon-btn theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'تغییر به حالت روشن' : 'تغییر به حالت تاریک'} aria-label="تغییر تم رنگی">{theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
@@ -464,7 +510,20 @@ export default function App() {
         </header>
 
         <section className="workspace">
-          <ExtensionSetup/>
+          <ExtensionSetup onOpenGuided={() => setGuidedSetupOpen(true)} />
+          <TrialBanner license={licenseInfo} onUpgrade={(reason) => openUpgrade({ reason, intent: licenseInfo?.normalizedPlan === 'trial' ? 'upgrade' : 'renew' })} />
+          <SourceHealthBanner onToast={(kind, text) => setToast({ kind, text })} />
+          {leads.some((l) => l.isDemo) && (
+            <div className="trial-countdown-banner" role="status" aria-label="وضعیت حالت دمو">
+              <div className="trial-countdown-info">
+                <Sparkles size={17} />
+                <span><strong>حالت دمو فعال است:</strong> {faNumber(leads.filter((l) => l.isDemo).length)} سرنخ نمونه (غیرواقعی) نمایش داده می‌شود؛ این داده‌ها وارد خروجی Excel/CSV نمی‌شوند و پیام واقعی نمی‌گیرند.</span>
+              </div>
+              <button type="button" className="ghost-button" onClick={() => void clearDemoData()}>
+                <Trash2 size={15} /> پاک‌کردن داده‌های نمونه
+              </button>
+            </div>
+          )}
           {dashboard && loadError && <div className="stale-data-warning" role="alert"><AlertTriangle size={19}/><span>اطلاعات فعلی مربوط به آخرین اتصال موفق است. {loadError}</span><button className="ghost-button" onClick={()=>void loadAll(true)}>تلاش دوباره</button></div>}
           <div className="workspace-utilities"><span className="workspace-breadcrumb">فضای کاری <span>/</span> <b>{navItems.find(item=>item.id===view)?.label}</b></span><CombinedExportControl/></div>
           {loading && !dashboard ? <LoadingState /> : !dashboard ? <section className="panel app-load-error" role="alert"><AlertTriangle size={30}/><h1>ارتباط با سرویس محلی برقرار نشد</h1><p>{loadError || 'سرویس را اجرا کن و دوباره تلاش کن.'}</p><button className="primary-button" onClick={() => void loadAll()}><RefreshCw size={17}/> تلاش دوباره</button></section> : <ErrorBoundary key={view} label={navItems.find(item => item.id === view)?.label}>
@@ -473,15 +532,30 @@ export default function App() {
             {view === 'analytics' && <Overview data={dashboard} leads={leads} onSearch={()=>handleNavigate('dashboard')} onLeads={()=>handleNavigate('leads')} onRuns={()=>handleNavigate('runs')} onAds={()=>handleNavigate('captured')} onOutreach={()=>handleNavigate('outreach')} onSendLead={(lead)=>sendLeadsToOutreach([lead])}/>}
             {view === 'projects' && <CampaignsView campaigns={campaigns} projects={projects} onNew={() => setTopicModalOpen(true)} onAdvanced={() => setModalOpen(true)} onRetry={retryCampaign} onRunProject={runProject} onResults={(campaign) => { setSelectedCampaignId(campaign.id); handleNavigate('leads'); }} />}
             {view === 'leads' && <LeadsView leads={filteredLeads} projects={projects} campaigns={campaigns} selectedCampaignId={selectedCampaignId} onCampaignChange={setSelectedCampaignId} onUpdate={updateLead} onChanged={()=>void loadAll(true)} onClearSearch={()=>setGlobalSearch('')} globalSearch={globalSearch} onToast={(kind, text) => setToast({ kind, text })} onSendToOutreach={sendLeadsToOutreach} />}
+            {view === 'growth' && <GrowthStudioView onToast={(kind, text) => setToast({ kind, text })} />}
+            {view === 'proteam' && <ProTeamStudioView onToast={(kind, text) => setToast({ kind, text })} />}
+            {view === 'retention' && <RetentionHubView onToast={(kind, text) => setToast({ kind, text })} />}
             {view === 'captured' && <CloudCaptureView />}
             {view === 'outreach' && <OutreachView leads={leads} preselectedRecipients={preselectedOutreach} onClearPreselected={clearPreselectedOutreach} onToast={(kind, text)=>setToast({kind, text})} onLeadsUpdated={()=>void loadAll(true)}/>}
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
-            {view === 'exports' && <ExportsView leads={leads} projects={projects} />}
+            {view === 'exports' && <ExportsView leads={leads} projects={projects} license={licenseInfo} onUpgrade={openUpgrade} />}
+            {view === 'health' && <SystemHealthView onToast={(kind, text) => setToast({ kind, text })} />}
+            {view === 'trust' && <TrustCenterView onToast={(kind, text)=>setToast({kind, text})} />}
+            {view === 'help' && <HelpCenterView onOpenWizard={() => setWizardOpen(true)} onOpenGuidedSetup={() => setGuidedSetupOpen(true)} onNavigate={(v) => handleNavigate(v)} />}
             {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
           </ErrorBoundary>}
         </section>
       </main>
+      <UpgradeModal open={upgradeOpen} license={licenseInfo} context={upgradeContext} onClose={() => setUpgradeOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
+      <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
+      <OnboardingWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onSeeded={() => void loadAll(true)}
+        onStartRealSearch={(topic, city) => void launchCampaign(topic, city, ['iran-tejarat', 'niyazban'], false)}
+        onToast={(kind, text) => setToast({ kind, text })}
+      />
 
       <nav className="mobile-bottom-nav" aria-label="ناوبری سریع موبایل">
         {([['analytics', 'نمای کلی', LayoutDashboard], ['dashboard', 'جست‌وجو', Radar], ['leads', 'سرنخ‌ها', Users], ['outreach', 'پیام‌رسان', MessageCircle]] as const).map(([id, label, Icon]) => (
@@ -552,204 +626,6 @@ function CommandPalette({ query, onQuery, onClose, onNavigate, onNewTopic, onTog
       <div className="cmd-footer"><span>↑↓ حرکت</span><span>Enter اجرا</span><span>Esc بستن</span></div>
     </div>
   </div>;
-}
-
-function AgentApiCard({ onToast }: { onToast: (kind: 'ok' | 'error', text: string) => void }) {
-  const [status, setStatus] = useState<{ configured: boolean; hint: string }>({ configured: false, hint: '' });
-  const [freshKey, setFreshKey] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const [relay, setRelay] = useState<{ enabled: boolean; cloudUrl: string; cloudApiKey: string; connected: boolean; lastSyncAt: string | null; lastError: string; executedCount: number } | null>(null);
-  const [relayKeyInput, setRelayKeyInput] = useState('');
-  const [relayUrlInput, setRelayUrlInput] = useState('https://lead-radar-jade.vercel.app');
-
-  const [tunnel, setTunnel] = useState<{ running: boolean; starting: boolean; url: string; error: string }>({ running: false, starting: false, url: '', error: '' });
-
-  const refreshCloud = useCallback(async () => {
-    try {
-      const [k, r, t] = await Promise.all([
-        api<{ configured: boolean; hint: string }>('/api/v1/key'),
-        api<{ enabled: boolean; cloudUrl: string; cloudApiKey: string; connected: boolean; lastSyncAt: string | null; lastError: string; executedCount: number }>('/api/v1/cloud-relay'),
-        api<{ running: boolean; starting: boolean; url: string; error: string }>('/api/v1/tunnel/status'),
-      ]);
-      setStatus(k);
-      setRelay(r);
-      if (r.cloudUrl) setRelayUrlInput(curr => curr || r.cloudUrl);
-      setTunnel(t);
-    } catch { /* ignore */ }
-  }, []);
-
-  useSmartPoll(refreshCloud, 5000);
-
-  const rotate = async () => {
-    setBusy(true);
-    try {
-      const res = await api<{ apiKey: string; hint: string }>('/api/v1/key/rotate', { method: 'POST', body: '{}' });
-      setFreshKey(res.apiKey);
-      setStatus({ configured: true, hint: res.hint });
-      onToast('ok', 'کلید جدید API ایجنت ساخته شد؛ همین حالا کپی کنید.');
-    } catch (e) {
-      onToast('error', e instanceof Error ? e.message : 'ساخت کلید ممکن نشد.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const disableKey = async () => {
-    setBusy(true);
-    try {
-      await api('/api/v1/key', { method: 'DELETE' });
-      setFreshKey('');
-      setStatus({ configured: false, hint: '' });
-      onToast('ok', 'کلید API ایجنت حذف شد.');
-    } catch { /* ignore */ } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveRelay = async (enabled: boolean) => {
-    setBusy(true);
-    try {
-      const next = await api<typeof relay>('/api/v1/cloud-relay', {
-        method: 'POST',
-        body: JSON.stringify({
-          enabled,
-          cloudUrl: relayUrlInput,
-          ...(relayKeyInput.trim() ? { cloudApiKey: relayKeyInput.trim() } : {}),
-        }),
-      });
-      setRelay(next);
-      setRelayKeyInput('');
-      onToast('ok', enabled ? 'همگام‌سازی ابری با Vercel فعال شد.' : 'همگام‌سازی ابری متوقف شد.');
-    } catch (e) {
-      onToast('error', e instanceof Error ? e.message : 'ذخیره تنظیمات ابری ممکن نشد.');
-    } finally { setBusy(false); }
-  };
-
-  const toggleTunnel = async () => {
-    setBusy(true);
-    try {
-      if (tunnel.running) {
-        const res = await api<typeof tunnel>('/api/v1/tunnel/stop', { method: 'POST', body: '{}' });
-        setTunnel(res);
-        onToast('ok', 'تونل مستقیم HTTPS بسته شد.');
-      } else {
-        onToast('ok', 'در حال راه‌اندازی تونل Cloudflare (ممکن است بار اول دانلود شود)…');
-        const res = await api<typeof tunnel & { generatedApiKey?: string }>('/api/v1/tunnel/start', { method: 'POST', body: '{}' });
-        setTunnel(res);
-        if (res.generatedApiKey) {
-          setFreshKey(res.generatedApiKey);
-          setStatus({ configured: true, hint: 'جدید' });
-        }
-        onToast('ok', 'تونل مستقیم HTTPS آماده شد!');
-      }
-    } catch (e) {
-      onToast('error', e instanceof Error ? e.message : 'راه‌اندازی تونل ممکن نشد.');
-    } finally { setBusy(false); }
-  };
-
-  return (
-    <section className="panel places-key-card" aria-label="اتصال ایجنت و API کامل">
-      <div className="places-key-head">
-        <div className="rate-limit-icon"><Command size={20} /></div>
-        <div>
-          <h3>API فول‌امکانات و اتصال به هوش مصنوعی ابری (میوز / متا)</h3>
-          <p>از طریق آدرس دائمی <b>Vercel</b> یا تونل مستقیم <b>HTTPS</b>، هر ایجنت ابری می‌تواند به رادار متصل شود.</p>
-        </div>
-        <span className={`status-pill ${relay?.connected || tunnel.running ? 'completed' : ''}`}>
-          {relay?.connected ? 'متصل به Vercel' : tunnel.running ? 'تونل HTTPS فعال' : status.configured ? `کلید فعال` : 'آماده اتصال'}
-        </span>
-      </div>
-
-      {/* Method 1: Vercel Cloud Relay */}
-      <div className="hwid-box">
-        <div className="hwid-box-head">
-          <span>روش ۱ (پیشنهادی): اتصال دائمی به سرور ابری Vercel (<code dir="ltr">{relayUrlInput}/api/openapi.json</code>)</span>
-          <span className={`status-pill ${relay?.connected ? 'completed' : ''}`}>
-            {relay?.connected ? `متصل · ${relay.executedCount} فرمان` : relay?.enabled ? (relay.lastError || 'در انتظار اتصال…') : 'خاموش'}
-          </span>
-        </div>
-        <div className="license-activate-form">
-          <input type="url" dir="ltr" value={relayUrlInput} onChange={e => setRelayUrlInput(e.target.value)} placeholder="https://lead-radar-jade.vercel.app" />
-          <input type="password" dir="ltr" value={relayKeyInput} onChange={e => setRelayKeyInput(e.target.value)} placeholder={relay?.cloudApiKey ? `کلید فعلی: ${relay.cloudApiKey}` : 'کلید ابری از پنل ادمین Vercel (lr_cloud_...)'} />
-          <button type="button" className="primary-button" disabled={busy} onClick={() => void saveRelay(true)}>اتصال و همگام‌سازی</button>
-          {relay?.enabled && <button type="button" className="ghost-button" disabled={busy} onClick={() => void saveRelay(false)}>توقف</button>}
-        </div>
-      </div>
-
-      {/* Method 2: Cloudflare HTTPS Tunnel */}
-      <div className="hwid-box">
-        <div className="hwid-box-head">
-          <span>روش ۲: تونل مستقیم HTTPS لحظه‌ای روی اینترنت (Cloudflare Tunnel)</span>
-          <button type="button" className={tunnel.running ? 'ghost-button danger-button' : 'ghost-button'} disabled={busy} onClick={() => void toggleTunnel()}>
-            {tunnel.running ? 'بستن تونل' : 'روشن کردن تونل HTTPS'}
-          </button>
-        </div>
-        {safeHttpUrl(tunnel.url) && (
-          <div className="hwid-copy-strip">
-            <span dir="ltr">{tunnel.url}/api/openapi.json</span>
-            <button type="button" className="ghost-button" onClick={() => void navigator.clipboard.writeText(`${tunnel.url}/api/openapi.json`).then(() => onToast('ok', 'لینک OpenAPI تونل کپی شد.')).catch(() => onToast('error', 'اجازهٔ کپی داده نشد.'))}>
-              <Copy size={14} /> کپی OpenAPI
-            </button>
-          </div>
-        )}
-      </div>
-
-      {freshKey && (
-        <div className="hwid-copy-strip">
-          <span dir="ltr">Bearer Key: {freshKey}</span>
-          <div className="bulk-actions-btns">
-            <button type="button" className="ghost-button" onClick={() => void navigator.clipboard.writeText(freshKey).then(() => onToast('ok', 'کلید API کپی شد.')).catch(() => onToast('error', 'اجازهٔ کپی داده نشد.'))}>
-              <Copy size={14} /> کپی کلید
-            </button>
-            <button type="button" className="text-button" onClick={() => setFreshKey('')}>مخفی کردن</button>
-          </div>
-        </div>
-      )}
-
-      <div className="page-actions">
-        <button type="button" className="ghost-button" disabled={busy} onClick={() => void rotate()}>
-          <KeyRound size={15} /> {status.configured ? 'تولید کلید محلی جدید' : 'ساخت کلید API محلی'}
-        </button>
-        {status.configured && (
-          <button type="button" className="ghost-button" disabled={busy} onClick={() => void disableKey()}>حذف کلید محلی</button>
-        )}
-        <a className="ghost-button" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">
-          <ExternalLink size={15} /> OpenAPI JSON محلی
-        </a>
-      </div>
-    </section>
-  );
-}
-
-function GooglePlacesKeyCard({ onSaved }: { onSaved: (msg: string) => void }) {
-  const [status, setStatus] = useState<{ configured: boolean; hint: string }>({ configured: false, hint: '' });
-  const [keyInput, setKeyInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => { void api<{ configured: boolean; hint: string }>('/api/settings/google-places').then(setStatus).catch(() => {}); }, []);
-  const save = async (val: string) => {
-    setBusy(true); setErr('');
-    try {
-      const next = await api<{ configured: boolean; hint: string }>('/api/settings/google-places', { method: 'POST', body: JSON.stringify({ apiKey: val }) });
-      setStatus(next); setKeyInput('');
-      onSaved(next.configured ? 'کلید Google Places API ذخیره شد.' : 'کلید Google Places API حذف شد.');
-    } catch (e) { setErr(e instanceof Error ? e.message : 'ذخیره کلید ممکن نشد.'); }
-    finally { setBusy(false); }
-  };
-  return <section className="panel places-key-card" aria-label="تنظیمات Google Places API">
-    <div className="places-key-head">
-      <div className="rate-limit-icon"><KeyRound size={20}/></div>
-      <div><h3>اتصال اختیاری Google Places API (جدید)</h3><p>در صورت داشتن کلید رسمی گوگل، استخراج مستقیم اطلاعات و شماره‌های گوگل مپ داخل پنل فعال می‌شود.</p></div>
-      <span className={`status-pill ${status.configured ? 'completed' : ''}`}>{status.configured ? `متصل (${status.hint})` : 'تنظیم‌نشده'}</span>
-    </div>
-    {err && <p className="login-error" role="alert">{err}</p>}
-    <form className="places-key-form" onSubmit={e => { e.preventDefault(); void save(keyInput); }}>
-      <input type="password" dir="ltr" value={keyInput} onChange={e => setKeyInput(e.target.value)} placeholder="AIzaSy..." aria-label="کلید Google Places API" />
-      <button type="submit" className="primary-button" disabled={busy || !keyInput.trim()}>ذخیره کلید</button>
-      {status.configured && <button type="button" className="ghost-button" disabled={busy} onClick={() => void save('')}>حذف کلید</button>}
-    </form>
-  </section>;
 }
 
 function PageHead({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: React.ReactNode }) {
@@ -1016,10 +892,23 @@ function RunsView({ runs, onRefresh }: { runs: Run[]; onRefresh: () => void }) {
   </>;
 }
 
-function ExportsView({ leads, projects }: { leads: Lead[]; projects: Project[] }) {
+function ExportsView({ leads, projects, license, onUpgrade }: { leads: Lead[]; projects: Project[]; license: LicenseSnapshot | null; onUpgrade: (ctx: UpgradeContext) => void }) {
+  const isTrialLimited = (license?.normalizedPlan === 'trial' || license?.plan === 'trial') && leads.length > 25;
   return <>
     <PageHead eyebrow="تحویل دادهٔ واقعی" title="خروجی و گزارش" description="اکسل کلی از همهٔ بانک‌های محلی در بالای صفحه در دسترس است. خروجی فیلترشده را از بانک سرنخ‌ها بگیر." />
-    <div className="export-grid"><section className="panel export-card"><div className="export-icon csv"><FileSpreadsheet size={28} /></div><h3>بانک تماس‌های عمومی</h3><p>شماره‌ها به‌صورت متن ذخیره می‌شوند تا صفر اول در اکسل حفظ شود. شیت خلاصه گزارش، آدرس، لینک منبع، امتیاز و یادداشت پیگیری هم در XLSX می‌آیند.</p><div className="export-facts"><span>{faNumber(leads.length)} ردیف محلی</span><span>شمارهٔ کامل</span><span>شیت خلاصه آمار</span></div><div className="page-actions"><a href="/api/export.xlsx?summary=1" className="primary-button anchor-button"><Download size={18} /> اکسل بانک عمومی</a><a href="/api/export.csv" className="ghost-button anchor-button">CSV ساده</a></div></section>
+    {isTrialLimited && (
+      <div className="trial-countdown-banner expiring" style={{ marginBottom: 14 }} role="status">
+        <div className="trial-countdown-info">
+          <Sparkles size={17} />
+          <span>در دوره آزمایشی خروجی تا <b>۲۵ ردیف</b> فعال است (در بانک شما {faNumber(leads.length)} سرنخ وجود دارد). می‌توانید نمونه ۲۵ ردیفی بگیرید یا برای خروجی نامحدود ارتقا دهید.</span>
+        </div>
+        <div className="page-actions">
+          <a href="/api/export.xlsx?summary=1&trialSample=1" className="ghost-button anchor-button">دانلود نمونه ۲۵ ردیفی</a>
+          <button type="button" className="primary-button" onClick={() => onUpgrade({ reason: 'برای دانلود کامل تمام سرنخ‌ها در Excel/CSV، به پلن پایه (Basic) یا بالاتر ارتقا دهید.', initialPlan: 'basic', sampleExportUrl: '/api/export.xlsx?summary=1&trialSample=1' })}>ارتقا به نامحدود</button>
+        </div>
+      </div>
+    )}
+    <div className="export-grid"><section className="panel export-card"><div className="export-icon csv"><FileSpreadsheet size={28} /></div><h3>بانک تماس‌های عمومی</h3><p>شماره‌ها به‌صورت متن ذخیره می‌شوند تا صفر اول در اکسل حفظ شود. شیت خلاصه گزارش، آدرس، لینک منبع، امتیاز و یادداشت پیگیری هم در XLSX می‌آیند.</p><div className="export-facts"><span>{faNumber(leads.length)} ردیف محلی</span><span>شمارهٔ کامل</span><span>شیت خلاصه آمار</span></div><div className="page-actions"><a href={isTrialLimited ? '/api/export.xlsx?summary=1&trialSample=1' : '/api/export.xlsx?summary=1'} className="primary-button anchor-button"><Download size={18} /> {isTrialLimited ? 'اکسل نمونه ۲۵ ردیفی' : 'اکسل بانک عمومی'}</a><a href={isTrialLimited ? '/api/export.csv?trialSample=1' : '/api/export.csv'} className="ghost-button anchor-button">{isTrialLimited ? 'CSV نمونه' : 'CSV ساده'}</a>{isTrialLimited && <button type="button" className="ghost-button" onClick={() => onUpgrade({ reason: 'خروجی نامحدود Excel و CSV در پلن‌های Basic، Pro و Team فعال است.', initialPlan: 'basic' })}><Sparkles size={15}/> خروجی کامل</button>}</div></section>
       <section className="panel export-summary"><PanelTitle title="خلاصهٔ بانک عمومی" subtitle="شامل مخاطبان نقشه و اصناف ثبت‌شده" icon={Database} /><div className="summary-list"><div><span>تعداد ردیف‌های بارگیری‌شده</span><b>{faNumber(leads.length)}</b></div><div><span>شماره‌های یکتا</span><b>{faNumber(new Set(leads.map(lead => lead.phone).filter(Boolean)).size)}</b></div><div><span>امتیاز ۷۰ و بیشتر</span><b>{faNumber(leads.filter(lead => lead.score >= 70).length)}</b></div><div><span>پروژه‌ها</span><b>{faNumber(projects.length)}</b></div></div><p className="export-explanation">ردیف بدون شماره، مخاطب آمادهٔ تماس نیست. فایل کلی ممکن است جزئیات آگهی‌های بدون شماره را هم داشته باشد؛ ستون شماره وضعیت واقعی را نشان می‌دهد.</p></section></div>
   </>;
 }

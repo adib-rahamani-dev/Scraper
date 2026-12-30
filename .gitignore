@@ -9,3 +9,9 @@ data/
 .env*
 artifacts/
 extension/build-info.json
+src/web/public/lead-radar-extension.zip
+src/web/public/lead-radar-extension.json
+*.pfx
+*.p12
+*.pem
+*.key

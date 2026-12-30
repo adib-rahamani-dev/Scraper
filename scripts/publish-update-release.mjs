@@ -40,6 +40,7 @@ if (process.argv.includes('--prepare-repo')) {
   if (!release.startsWith(join(root, 'artifacts/windows') + sep)) throw Error('Use a generated and verified release directory.');
   const report = JSON.parse(readFileSync(join(release, 'package-report.json'), 'utf8'));
   if (!report.verification?.startsWith('PASS')) throw Error('Installer has not passed the embedded runtime test.');
+  if (report.authenticodeSigned !== true) throw Error('Refusing to publish unsigned Windows release: package-report.json authenticodeSigned must be true.');
   if (!readFileSync(join(release, 'native-update-verification.txt'), 'utf8').startsWith('PASS')) throw Error('The native update flow has not passed verification.');
   if (!readFileSync(join(release, 'native-update-rollback-verification.txt'), 'utf8').startsWith('PASS')) throw Error('The rollback flow has not passed verification.');
   execFileSync(process.execPath, [join(root, 'scripts/verify-release-files.mjs'), release], { stdio: 'inherit' });

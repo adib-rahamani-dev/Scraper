@@ -30,7 +30,7 @@ const {
 const { saveCapturedBatch, bulkUpdateCapturedAds, deleteCapturedAdsByIds, listCapturedAds } = await import('../src/server/cloud-capture.js');
 
 describe('v3.7 rate limit, geography, extractor, CRM & extension upgrades', () => {
-  it('persists and clamps extended rate limit config and per-source overrides', () => {
+  it('persists and clamps hard-locked rate limit config and per-source overrides (A1)', () => {
     const saved = saveRateLimitConfig({
       crawlDelayMs: 3_000,
       crawlJitterMs: 2_500,
@@ -41,25 +41,27 @@ describe('v3.7 rate limit, geography, extractor, CRM & extension upgrades', () =
       maxBrowserAds: 50,
       adaptiveBackoff: false,
       perSourceLimits: {
-        sheypoor: { intervalMs: 6_000, hourlyLimit: 90 },
-        'google-maps': { intervalMs: 500, hourlyLimit: 999 }, // should clamp
+        sheypoor: { intervalMs: 6_000, hourlyLimit: 90, maxAds: 45 },
+        'iran-tejarat': { intervalMs: 22_000, hourlyLimit: 60 },
+        'google-maps': { intervalMs: 500, hourlyLimit: 999 }, // must hard-clamp
         unknown: { intervalMs: 5_000 }, // should drop unknown source
       },
     });
     expect(saved).toMatchObject({
-      crawlDelayMs: 3_000,
+      crawlDelayMs: 15_000,
       crawlJitterMs: 2_500,
-      maxConcurrency: 4,
-      maxPagesPerJob: 120,
-      browserIntervalMs: 4_000,
-      hourlyBrowserLimit: 150,
-      maxBrowserAds: 50,
+      maxConcurrency: 2,
+      maxPagesPerJob: 50,
+      browserIntervalMs: 30_000,
+      hourlyBrowserLimit: 20,
+      maxBrowserAds: 20,
       adaptiveBackoff: false,
     });
-    expect(saved.perSourceLimits?.sheypoor).toEqual({ intervalMs: 6_000, hourlyLimit: 90 });
-    expect(saved.perSourceLimits?.['google-maps']).toEqual({ intervalMs: 1_000, hourlyLimit: 500 });
+    expect(saved.perSourceLimits?.sheypoor).toEqual({ intervalMs: 30_000, hourlyLimit: 20, maxAds: 20 });
+    expect(saved.perSourceLimits?.['iran-tejarat']).toEqual({ intervalMs: 22_000, hourlyLimit: 20 });
+    expect(saved.perSourceLimits?.['google-maps']).toEqual({ intervalMs: 30_000, hourlyLimit: 20 });
     expect(saved.perSourceLimits?.unknown).toBeUndefined();
-    expect(getRateLimitConfig().hourlyBrowserLimit).toBe(150);
+    expect(getRateLimitConfig().hourlyBrowserLimit).toBe(20);
     saveRateLimitConfig(DEFAULT_RATE_LIMITS);
   });
 
@@ -177,7 +179,7 @@ describe('v3.7 rate limit, geography, extractor, CRM & extension upgrades', () =
     expect(saveGooglePlacesApiKey('')).toEqual({ configured: false, hint: '' });
   });
 
-  it('syncs dynamic rate limits and quota telemetry in the extension service worker', async () => {
+  it('enforces hard-locked rate limits and disables quota reset in extension service worker', async () => {
     const w = worker();
     const panel = { id: 'test', url: 'http://127.0.0.1:4300/' };
     const cfgRes = await w.send({
@@ -186,19 +188,20 @@ describe('v3.7 rate limit, geography, extractor, CRM & extension upgrades', () =
     }, panel);
     expect(cfgRes.result.ok).toBe(true);
     const sheypoorStat = cfgRes.result.sources.find((s: any) => s.source === 'sheypoor');
-    expect(sheypoorStat).toMatchObject({ hourlyLimit: 80, intervalMs: 5_000, remaining: 80 });
+    expect(sheypoorStat).toMatchObject({ hourlyLimit: 20, intervalMs: 30_000, remaining: 20 });
 
-    // Verify dynamic hourly limit works past the old 20-request cap
+    // Verify hourly cap cannot exceed 20
     const times = Array.from({ length: 25 }, (_, i) => Date.now() - i * 1000);
     w.local['capture-hour-divar'] = times;
     const statusRes = await w.send({ action: 'rate-limit-status' }, panel);
     const divarStat = statusRes.result.sources.find((s: any) => s.source === 'divar');
-    expect(divarStat).toMatchObject({ usedInLastHour: 25, hourlyLimit: 100, remaining: 75 });
+    expect(divarStat).toMatchObject({ usedInLastHour: 25, hourlyLimit: 20, remaining: 0 });
 
-    // Reset quota works cleanly
-    await w.send({ action: 'reset-rate-limit', source: 'divar' }, panel);
+    // Reset quota bypass must be removed/rejected
+    const resetRes = await w.send({ action: 'reset-rate-limit', source: 'divar' }, panel);
+    expect(resetRes.error).toBeTruthy();
     const afterReset = await w.send({ action: 'rate-limit-status' }, panel);
-    expect(afterReset.result.sources.find((s: any) => s.source === 'divar').usedInLastHour).toBe(0);
+    expect(afterReset.result.sources.find((s: any) => s.source === 'divar').usedInLastHour).toBe(25);
   });
 });
 

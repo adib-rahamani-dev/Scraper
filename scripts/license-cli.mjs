@@ -108,9 +108,10 @@ if (import.meta.filename === resolve(process.argv[1] || '')) {
     const { privateKey, cmk, trust } = ensurePublisherLicenseKeys();
     const hwidHash = normalizeHwidArg(arg('hwid'));
     const customer = arg('customer') || 'مشتری رادار لید';
-    const plan = arg('plan') || 'pro';
+    const rawPlan = (arg('plan') || 'pro').trim().toLowerCase();
+    const plan = rawPlan === 'standard' ? 'basic' : rawPlan === 'enterprise' ? 'team' : ['trial', 'basic', 'pro', 'team'].includes(rawPlan) ? rawPlan : 'pro';
     const daysRaw = arg('days');
-    const days = daysRaw === 'lifetime' ? null : Math.max(1, Number(daysRaw || 365));
+    const days = daysRaw === 'lifetime' ? null : Math.max(1, Number(daysRaw || (plan === 'trial' ? 7 : 365)));
     const lid = arg('id') || `LIC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(3).toString('hex').toUpperCase()}`;
     const now = new Date();
     const expiresAt = days === null ? null : new Date(now.getTime() + days * 86_400_000).toISOString();
@@ -123,7 +124,7 @@ if (import.meta.filename === resolve(process.argv[1] || '')) {
       issuedAt: now.toISOString(),
       expiresAt,
       maxOfflineDays: 30,
-      features: ['scraper', 'extension', 'outreach', 'maps', 'export'],
+      features: plan === 'trial' ? ['scraper', 'extension', 'maps', 'crm', 'outreach', 'export'] : ['scraper', 'extension', 'outreach', 'maps', 'export', 'crm', 'scoring', 'sequences', 'analytics'],
       wrappedCmk: wrapContentMasterKey(cmk, hwidHash, lid),
     };
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -167,7 +168,7 @@ if (import.meta.filename === resolve(process.argv[1] || '')) {
   } else {
     console.log('Usage:');
     console.log('  node scripts/license-cli.mjs init');
-    console.log('  node scripts/license-cli.mjs issue --hwid <LRHW-64hex> --customer "Name" --plan pro --days 365');
+    console.log('  node scripts/license-cli.mjs issue --hwid <LRHW-64hex> --customer "Name" --plan <trial|basic|pro|team> --days <7|14|365|lifetime>');
     console.log('  node scripts/license-cli.mjs revoke --id <LIC-ID>');
   }
 }

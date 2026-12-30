@@ -1,0 +1,12 @@
+{
+  "name": "رادار سرنخ — همراه موبایل",
+  "short_name": "رادار سرنخ",
+  "description": "نمای موبایل شبکه محلی برای پیگیری‌های امروز، یادآوری‌ها و جزئیات سرنخ",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/#growth",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#4f46e5",
+  "icons": []
+}

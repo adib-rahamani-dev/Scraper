@@ -126,7 +126,7 @@
     return {
       source:source(),title,url,phone:[...phones][0],category,address,city:'',website,description:'',
       rating,reviewCount,openingHours,coordinates,email,socialLinks:[...socials].join(' | '),
-      contactSource:'visible-public-business',confirmed:true,
+      contactSource:'visible-public-business',confirmed:true,selectorVersion:'2026.12.v1',
     };
   }
   function scanSearchResults(limit=50){
@@ -134,8 +134,15 @@
     if(!s)throw new Error('صفحهٔ رسمی نقشه یا کتاب اول را باز کن.');
     const items=[]; const seen=new Set();
     const max=Math.max(1,Math.min(100,Number(limit)||50));
-    const selector=s==='google-maps'?'div[role="feed"] a[href*="/maps/place/"], a.hfpxzc':s==='neshan'?'a[href*="/maps/places/"]':s==='balad'?'a[href*="/p/"]':'a[href]';
-    for(const anchor of document.querySelectorAll(selector)){
+    const selector=s==='google-maps'?'div[role="feed"] a[href*="/maps/place/"], a.hfpxzc':s==='neshan'?'a[href*="/maps/places/"]':s==='balad'?'a[href*="/p/"]':'article a[href], .result a[href]';
+    const fallbackSelector=s==='google-maps'?'[role="article"] a[href*="/maps/place/"], .Nv2PK a':s==='neshan'?'[class*="result"] a[href*="/maps/places/"]':s==='balad'?'[class*="card"] a[href*="/p/"]':'main a[href]';
+    let anchors=[...document.querySelectorAll(selector)];
+    let selectorTier=anchors.length?'primary':'none';
+    if(!anchors.length){
+      anchors=[...document.querySelectorAll(fallbackSelector)];
+      if(anchors.length)selectorTier='fallback';
+    }
+    for(const anchor of anchors){
       if(!visible(anchor))continue;
       let link;
       try{link=canonical(anchor.href);}catch{continue;}
@@ -151,7 +158,7 @@
       items.push({source:s,url:link,title,rating,visiblePhone});
       if(items.length>=max)break;
     }
-    return {source:s,items};
+    return {source:s,items,selectorVersion:'2026.12.v1',selectorTier};
   }
-  globalThis.LeadRadarBusinessReader={read,canonical,source,blocked,normalizePhone,scanSearchResults};
+  globalThis.LeadRadarBusinessReader={read,canonical,source,blocked,normalizePhone,scanSearchResults,selectorVersion:'2026.12.v1'};
 })();

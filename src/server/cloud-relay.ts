@@ -25,7 +25,7 @@ import { validatePublicUrl } from './policy.js';
 import { getBridgeSnapshot, isRemoteBridgeActionAllowed, sendBridgeCommand } from './extension-bridge.js';
 import { getAgentApiKeyStatus, rotateAgentApiKey } from './agent-api.js';
 import { normalizeIranMobile, renderOutreachMessage, type MessengerPlatform } from '../shared/outreach.js';
-import { assertValidPlatform, createOutreachCampaign, getOutreachCampaign } from './outreach-db.js';
+import { assertValidPlatform, createOutreachCampaign, getOutreachCampaign, isPhoneBlacklisted } from './outreach-db.js';
 import { startOutreachCampaign } from './outreach-worker.js';
 import type { BuiltInSourceId, Lead } from '../shared/types.js';
 
@@ -33,6 +33,8 @@ export type CloudRelayConfig = {
   enabled: boolean;
   cloudUrl: string;
   cloudApiKey: string;
+  privacyConsentAccepted?: boolean;
+  privacyConsentAt?: string | null;
 };
 
 export type CloudRelayStatus = CloudRelayConfig & {
@@ -85,13 +87,15 @@ export function getCloudRelayConfig(): CloudRelayConfig {
     try {
       const parsed = JSON.parse(row.value) as Partial<CloudRelayConfig>;
       return {
-        enabled: Boolean(parsed.enabled),
+        enabled: Boolean(parsed.enabled) && Boolean(parsed.privacyConsentAccepted),
         cloudUrl: String(parsed.cloudUrl || 'https://lead-radar-jade.vercel.app').replace(/\/+$/, ''),
         cloudApiKey: String(parsed.cloudApiKey || ''),
+        privacyConsentAccepted: Boolean(parsed.privacyConsentAccepted),
+        privacyConsentAt: parsed.privacyConsentAt ? String(parsed.privacyConsentAt) : null,
       };
     } catch { /* ignore */ }
   }
-  return { enabled: false, cloudUrl: 'https://lead-radar-jade.vercel.app', cloudApiKey: '' };
+  return { enabled: false, cloudUrl: 'https://lead-radar-jade.vercel.app', cloudApiKey: '', privacyConsentAccepted: false, privacyConsentAt: null };
 }
 
 export function saveCloudRelayConfig(patch: Partial<CloudRelayConfig>): CloudRelayConfig {
@@ -109,10 +113,17 @@ export function saveCloudRelayConfig(patch: Partial<CloudRelayConfig>): CloudRel
     }
     validatePublicUrl(nextUrl);
   }
+  const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
+  const nextConsent = patch.privacyConsentAccepted !== undefined ? Boolean(patch.privacyConsentAccepted) : Boolean(current.privacyConsentAccepted);
+  if (nextEnabled && !nextConsent) {
+    throw new Error('برای فعال‌سازی همگام‌سازی ابری، ابتدا باید هشدار حریم خصوصی و ارسال اطلاعات سرنخ‌ها به سرور خارجی را صریحاً تأیید کنید.');
+  }
   const next: CloudRelayConfig = {
-    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
+    enabled: nextEnabled,
     cloudUrl: nextUrl || 'https://lead-radar-jade.vercel.app',
     cloudApiKey: patch.cloudApiKey !== undefined ? String(patch.cloudApiKey).trim() : current.cloudApiKey,
+    privacyConsentAccepted: nextConsent,
+    privacyConsentAt: nextConsent ? (current.privacyConsentAt || new Date().toISOString()) : null,
   };
   db.prepare(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -222,6 +233,8 @@ async function executeCloudCommand(cmd: { id: string; type: string; payload: Rec
     const platform = assertValidPlatform(b.platform ?? 'whatsapp');
     const phone = normalizeIranMobile(String(b.phone ?? ''));
     if (!phone) throw new Error('شماره موبایل معتبر نیست.');
+    if (isPhoneBlacklisted(phone)) throw new Error('این شماره در لیست سیاه / لغو اشتراک قرار دارد.');
+    if (b.firstMessageApproved !== true) throw new Error('برای ارسال مستقیم از راه دور، تأیید انسانی پیام اول الزامی است.');
     const rendered = renderOutreachMessage(String(b.message ?? ''), {
       title: String(b.title ?? ''),
       city: String(b.city ?? ''),
@@ -243,9 +256,10 @@ async function executeCloudCommand(cmd: { id: string; type: string; payload: Rec
       platform: assertValidPlatform(b.platform || 'whatsapp'),
       templateBody: String(b.templateBody ?? ''),
       recipients: Array.isArray(b.recipients) ? b.recipients : [],
-      minDelayMs: b.minDelayMs !== undefined ? parseClampedInt(b.minDelayMs, 18_000, 5_000, 300_000) : undefined,
-      maxDelayMs: b.maxDelayMs !== undefined ? parseClampedInt(b.maxDelayMs, 35_000, 5_000, 360_000) : undefined,
-      dailyLimit: b.dailyLimit !== undefined ? parseClampedInt(b.dailyLimit, 80, 1, 500) : undefined,
+      minDelayMs: b.minDelayMs !== undefined ? parseClampedInt(b.minDelayMs, 18_000, 18_000, 300_000) : undefined,
+      maxDelayMs: b.maxDelayMs !== undefined ? parseClampedInt(b.maxDelayMs, 35_000, 18_000, 360_000) : undefined,
+      dailyLimit: b.dailyLimit !== undefined ? parseClampedInt(b.dailyLimit, 80, 1, 80) : undefined,
+      firstMessageApproved: b.firstMessageApproved === true,
     });
     if (b.autoStart === true) startOutreachCampaign(created.campaign.id);
     return getOutreachCampaign(created.campaign.id);

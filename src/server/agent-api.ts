@@ -37,6 +37,7 @@ import {
   assertValidPlatform,
   createOutreachCampaign,
   getOutreachCampaign,
+  isPhoneBlacklisted,
   listOutreachCampaigns,
   outreachSummaryStats,
 } from './outreach-db.js';
@@ -49,6 +50,7 @@ import { enrichBusinessLeads, saveManualLead } from './business-intake.js';
 import type { BuiltInSourceId, Lead } from '../shared/types.js';
 
 const AGENT_KEY_SETTING = 'agent_api_key_sha256';
+const AGENT_ENABLED_SETTING = 'agent_api_enabled';
 const companionBase = () => `http://127.0.0.1:${Number(process.env.COMPANION_PORT ?? 4311)}`;
 const companionHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -65,12 +67,26 @@ function hashKey(raw: string): string {
   return createHash('sha256').update(raw.trim()).digest('hex');
 }
 
-export function getAgentApiKeyStatus(): { configured: boolean; hint: string } {
+export function getAgentApiEnabled(): boolean {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(AGENT_ENABLED_SETTING) as
+    | { value: string }
+    | undefined;
+  return row?.value === '1';
+}
+
+export function setAgentApiEnabled(enabled: boolean): boolean {
+  db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(AGENT_ENABLED_SETTING, enabled ? '1' : '0');
+  return enabled;
+}
+
+export function getAgentApiKeyStatus(): { enabled: boolean; configured: boolean; hint: string } {
   const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(AGENT_KEY_SETTING) as
     | { value: string }
     | undefined;
   const val = row?.value?.trim() ?? '';
-  return { configured: Boolean(val), hint: val ? `sha256:${val.slice(0, 8)}…` : '' };
+  return { enabled: getAgentApiEnabled(), configured: Boolean(val), hint: val ? `sha256:${val.slice(0, 8)}…` : '' };
 }
 
 export function rotateAgentApiKey(): { apiKey: string; hint: string } {
@@ -89,9 +105,8 @@ export function clearAgentApiKey(): void {
 function isAgentAuthorized(req: express.Request): boolean {
   const status = getAgentApiKeyStatus();
   if (!status.configured) {
-    // Only allow open mode when panel auth itself is NOT configured
-    const panelAuthConfigured = Boolean(process.env.APP_PASSWORD_SHA256 && process.env.APP_SESSION_SECRET);
-    return !panelAuthConfigured;
+    // Hard-lock A4: local REST API is NEVER open without a valid API key.
+    return false;
   }
   const headerAuth = String(req.headers.authorization ?? '');
   const bearer = headerAuth.startsWith('Bearer ') ? headerAuth.slice(7).trim() : '';
@@ -164,22 +179,33 @@ export function installAgentApi(app: express.Express, isPanelAuthenticated?: (re
     res.json(buildOpenApiSpec(`${proto}://${host}`));
   });
 
-  // Panel-facing key management (covered by panel auth/license)
+  // Panel-facing key & opt-in management (covered by panel auth/license)
   app.get('/api/v1/key', (_req, res) => res.json(getAgentApiKeyStatus()));
+  app.post('/api/v1/key', async (req, res) => {
+    if (typeof req.body?.enabled === 'boolean') {
+      setAgentApiEnabled(req.body.enabled);
+      await persistDatabase();
+    }
+    res.json(getAgentApiKeyStatus());
+  });
   app.post('/api/v1/key/rotate', async (_req, res) => {
     const created = rotateAgentApiKey();
     await persistDatabase();
-    res.json(created);
+    res.json({ ...created, enabled: getAgentApiEnabled() });
   });
   app.delete('/api/v1/key', async (_req, res) => {
     clearAgentApiKey();
+    setAgentApiEnabled(false);
     await persistDatabase();
-    res.json({ configured: false, hint: '' });
+    res.json({ enabled: false, configured: false, hint: '' });
   });
 
   const router = express.Router();
 
   router.use((req, res, next) => {
+    if (!getAgentApiEnabled()) {
+      return res.status(403).json({ error: 'API محلی به‌صورت پیش‌فرض خاموش است. ابتدا آن را در بخش تنظیمات فعال کنید و کلید API بسازید.' });
+    }
     if (isAgentAuthorized(req) || (isPanelAuthenticated && isPanelAuthenticated(req))) {
       return next();
     }
@@ -328,8 +354,8 @@ export function installAgentApi(app: express.Express, isPanelAuthenticated?: (re
       const sourceIds = [...new Set(requested.filter((s): s is BuiltInSourceId => allowed.has(s)))];
       if (!sourceIds.length) throw new Error('منبع عمومی معتبری انتخاب نشده است.');
       const config = getRateLimitConfig();
-      const maxPages = parseClampedInt(body.maxPages, config.maxPagesPerJob, 1, 100);
-      const delayMs = parseClampedInt(body.delayMs, config.crawlDelayMs, 1_000, 60_000);
+      const maxPages = parseClampedInt(body.maxPages, config.maxPagesPerJob, 1, 50);
+      const delayMs = parseClampedInt(body.delayMs, config.crawlDelayMs, 15_000, 60_000);
       const campaign = createCampaign({ topic, city, region: '', sources: sourceIds });
       const runs = sourceIds.map((sourceId) => {
         const src = sourceCatalog.find((item) => item.id === sourceId)!;
@@ -367,8 +393,8 @@ export function installAgentApi(app: express.Express, isPanelAuthenticated?: (re
         source: 'auto',
         city: String(body.city ?? '').slice(0, 80),
         keywords,
-        maxPages: parseClampedInt(body.maxPages, config.maxPagesPerJob, 1, 200),
-        delayMs: parseClampedInt(body.delayMs, config.crawlDelayMs, 1_000, 60_000),
+        maxPages: parseClampedInt(body.maxPages, config.maxPagesPerJob, 1, 50),
+        delayMs: parseClampedInt(body.delayMs, config.crawlDelayMs, 15_000, 60_000),
       });
       const run = createRun(proj.id);
       startRun(run.id);
@@ -441,6 +467,10 @@ export function installAgentApi(app: express.Express, isPanelAuthenticated?: (re
       const platform = assertValidPlatform(req.body?.platform ?? 'whatsapp');
       const phone = normalizeIranMobile(String(req.body?.phone ?? ''));
       if (!phone) return res.status(400).json({ error: 'شماره موبایل معتبر نیست (09...).' });
+      if (isPhoneBlacklisted(phone)) return res.status(403).json({ error: 'این شماره در لیست سیاه / لغو اشتراک قرار دارد.' });
+      if (req.body?.firstMessageApproved !== true) {
+        return res.status(400).json({ error: 'تأیید انسانی پیام اول (firstMessageApproved: true) الزامی است.' });
+      }
       const rawMessage = String(req.body?.message ?? '').trim();
       if (!rawMessage) return res.status(400).json({ error: 'متن پیام الزامی است.' });
       const rendered = renderOutreachMessage(rawMessage, {
@@ -481,9 +511,10 @@ export function installAgentApi(app: express.Express, isPanelAuthenticated?: (re
         batchSize: b.batchSize,
         batchPauseMs: b.batchPauseMs,
         dailyLimit: b.dailyLimit,
+        firstMessageApproved: b.firstMessageApproved === true,
       });
       if (b.autoStart === true) startOutreachCampaign(created.campaign.id);
-      res.status(201).json(getOutreachCampaign(created.campaign.id));
+      res.status(201).json({ ...getOutreachCampaign(created.campaign.id), blacklistedCount: created.blacklistedCount });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'ساخت کمپین انجام نشد.' });
     }

@@ -135,8 +135,15 @@ export default function DesktopUpdateControl() {
           </button>
         </div>
       </div>
-      <small>فقط بستهٔ امضاشده و رمزنگاری‌شده · نیازمند پایان صف‌ها · بررسی خودکار در شروع برنامه</small>
-      {autoInfo?.changelog && autoInfo.available && <p className="update-changelog">{autoInfo.changelog}</p>}
+      <small>فقط بستهٔ امضاشده و رمزنگاری‌شده · نیازمند پایان صف‌ها · اطلاعات، لایسنس و پروفایل‌های شما در زمان نصب و بازگشت حفظ می‌شوند.</small>
+      {autoInfo?.available && (
+        <div className="update-changelog" role="region" aria-label="تغییرات نسخه جدید" style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '10px', border: '1px solid rgba(99,102,241,0.3)', background: 'rgba(99,102,241,0.06)' }}>
+          <strong style={{ display: 'block', marginBottom: '4px' }}>تغییرات نسخهٔ {autoInfo.latestVersion} (پیش از نصب):</strong>
+          <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
+            {autoInfo.changelog || 'بهبود پایداری، امنیت و سازگاری منابع. برای مشاهدهٔ جزئیات کامل به صفحهٔ انتشار مراجعه کنید.'}
+          </div>
+        </div>
+      )}
       {message && (
         <p className={failed ? 'login-error' : ''} role={failed ? 'alert' : 'status'}>
           {message}

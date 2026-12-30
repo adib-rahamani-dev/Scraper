@@ -6,11 +6,17 @@ import { initializeCaptureData } from '../shared/capture-data.js';
 import { initializeHistory } from '../shared/history.js';
 import { dashboardMetrics } from './dashboard-metrics.js';
 
-const databasePath = resolve(process.env.DATABASE_PATH ?? './data/lead-radar.db');
+export const databasePath = resolve(process.env.DATABASE_PATH ?? './data/lead-radar.db');
 mkdirSync(dirname(databasePath), { recursive: true });
 
 export let db = new DatabaseSync(databasePath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+
+export function reopenDatabase(): DatabaseSync {
+  db = new DatabaseSync(databasePath);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  return db;
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS campaigns (
@@ -113,6 +119,9 @@ const leadColumns = db.prepare('PRAGMA table_info(leads)').all() as unknown as A
 if (!leadColumns.some((column) => column.name === 'note')) {
   db.exec("ALTER TABLE leads ADD COLUMN note TEXT NOT NULL DEFAULT '';");
 }
+if (!leadColumns.some((column) => column.name === 'is_demo')) {
+  db.exec('ALTER TABLE leads ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;');
+}
 const projectColumns = db.prepare('PRAGMA table_info(projects)').all() as unknown as Array<{ name: string }>;
 if (!projectColumns.some((column) => column.name === 'campaign_id')) {
   db.exec('ALTER TABLE projects ADD COLUMN campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL;');
@@ -171,6 +180,7 @@ type LeadRow = {
   is_business: number;
   discovered_at: string;
   note?: string;
+  is_demo?: number;
 };
 
 type RunRow = {
@@ -248,6 +258,7 @@ function mapLead(row: LeadRow): Lead {
     isBusiness: Boolean(row.is_business),
     discoveredAt: row.discovered_at,
     note: row.note ?? '',
+    isDemo: Boolean(row.is_demo),
   };
 }
 
@@ -382,16 +393,30 @@ export type NewLead = Omit<Lead, 'id' | 'phoneMasked' | 'status' | 'discoveredAt
 export function insertLead(input: NewLead): boolean {
   const result = db.prepare(`
     INSERT OR IGNORE INTO leads
-      (project_id, run_id, source, title, phone, city, category, url, score, status, is_business, discovered_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)
-  `).run(input.projectId, input.runId, input.source, input.title, input.phone, input.city, input.category,
-    input.url, input.score, input.isBusiness ? 1 : 0, new Date().toISOString());
+      (project_id, run_id, source, title, phone, city, category, url, score, status, is_business, note, is_demo, discovered_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)
+  `).run(
+    input.projectId,
+    input.runId,
+    input.source,
+    input.title,
+    input.phone,
+    input.city,
+    input.category,
+    input.url,
+    input.score,
+    input.isBusiness ? 1 : 0,
+    String(input.note ?? '').slice(0, 2000),
+    input.isDemo ? 1 : 0,
+    new Date().toISOString(),
+  );
   return result.changes > 0;
 }
 
-export function listLeads(filters: { projectId?: number; campaignId?: number; search?: string; status?: string; limit?: number } = {}): Lead[] {
+export function listLeads(filters: { projectId?: number; campaignId?: number; search?: string; status?: string; excludeDemo?: boolean; limit?: number } = {}): Lead[] {
   const where: string[] = [];
   const params: Array<string | number> = [];
+  if (filters.excludeDemo) { where.push('COALESCE(is_demo, 0) = 0'); }
   if (filters.projectId) { where.push('project_id = ?'); params.push(filters.projectId); }
   if (filters.campaignId) { where.push('project_id IN (SELECT id FROM projects WHERE campaign_id = ?)'); params.push(filters.campaignId); }
   if (filters.status) { where.push('status = ?'); params.push(filters.status); }
@@ -467,13 +492,13 @@ export function dashboard() {
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
-  crawlDelayMs: 5_000,
-  crawlJitterMs: 1_500,
-  maxConcurrency: 2,
-  maxPagesPerJob: 40,
-  browserIntervalMs: 10_000,
-  hourlyBrowserLimit: 60,
-  maxBrowserAds: 30,
+  crawlDelayMs: 15_000,
+  crawlJitterMs: 2_000,
+  maxConcurrency: 1,
+  maxPagesPerJob: 25,
+  browserIntervalMs: 30_000,
+  hourlyBrowserLimit: 20,
+  maxBrowserAds: 20,
   adaptiveBackoff: true,
   maxLoginAttempts: 5,
   lockoutMinutes: 5,
@@ -481,6 +506,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
 };
 
 const KNOWN_RATE_SOURCES = new Set(['divar', 'sheypoor', 'google-maps', 'neshan', 'balad', 'avval', 'iran-tejarat', 'niyazban']);
+const PUBLIC_HTML_RATE_SOURCES = new Set(['iran-tejarat', 'niyazban']);
 
 function sanitizePerSourceLimits(raw: unknown): RateLimitConfig['perSourceLimits'] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -489,17 +515,19 @@ function sanitizePerSourceLimits(raw: unknown): RateLimitConfig['perSourceLimits
     if (!KNOWN_RATE_SOURCES.has(key) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
     const entry: { intervalMs?: number; hourlyLimit?: number; maxAds?: number } = {};
+    const isPublicHtml = PUBLIC_HTML_RATE_SOURCES.has(key);
+    const minInterval = isPublicHtml ? 15_000 : 30_000;
     if (item.intervalMs !== undefined && item.intervalMs !== null && item.intervalMs !== '') {
       const n = Number(item.intervalMs);
-      if (Number.isFinite(n)) entry.intervalMs = Math.max(1_000, Math.min(60_000, Math.round(n)));
+      if (Number.isFinite(n)) entry.intervalMs = Math.max(minInterval, Math.min(60_000, Math.round(n)));
     }
     if (item.hourlyLimit !== undefined && item.hourlyLimit !== null && item.hourlyLimit !== '') {
       const n = Number(item.hourlyLimit);
-      if (Number.isFinite(n)) entry.hourlyLimit = Math.max(5, Math.min(500, Math.round(n)));
+      if (Number.isFinite(n)) entry.hourlyLimit = Math.max(5, Math.min(20, Math.round(n)));
     }
     if (item.maxAds !== undefined && item.maxAds !== null && item.maxAds !== '') {
       const n = Number(item.maxAds);
-      if (Number.isFinite(n)) entry.maxAds = Math.max(1, Math.min(100, Math.round(n)));
+      if (Number.isFinite(n)) entry.maxAds = Math.max(1, Math.min(20, Math.round(n)));
     }
     if (Object.keys(entry).length) result[key] = entry;
   }
@@ -512,13 +540,13 @@ export function getRateLimitConfig(): RateLimitConfig {
     if (!row) return { ...DEFAULT_RATE_LIMITS, perSourceLimits: {} };
     const parsed = JSON.parse(row.value) as Partial<RateLimitConfig>;
     return {
-      crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(parsed.crawlDelayMs) || DEFAULT_RATE_LIMITS.crawlDelayMs)),
+      crawlDelayMs: Math.max(15_000, Math.min(60_000, Number(parsed.crawlDelayMs) || DEFAULT_RATE_LIMITS.crawlDelayMs)),
       crawlJitterMs: Math.max(0, Math.min(15_000, Number(parsed.crawlJitterMs ?? DEFAULT_RATE_LIMITS.crawlJitterMs))),
-      maxConcurrency: Math.max(1, Math.min(8, Number(parsed.maxConcurrency) || DEFAULT_RATE_LIMITS.maxConcurrency)),
-      maxPagesPerJob: Math.max(5, Math.min(200, Number(parsed.maxPagesPerJob) || DEFAULT_RATE_LIMITS.maxPagesPerJob)),
-      browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(parsed.browserIntervalMs) || DEFAULT_RATE_LIMITS.browserIntervalMs)),
-      hourlyBrowserLimit: Math.max(5, Math.min(500, Number(parsed.hourlyBrowserLimit) || DEFAULT_RATE_LIMITS.hourlyBrowserLimit)),
-      maxBrowserAds: Math.max(1, Math.min(100, Number(parsed.maxBrowserAds) || DEFAULT_RATE_LIMITS.maxBrowserAds)),
+      maxConcurrency: Math.max(1, Math.min(2, Number(parsed.maxConcurrency) || DEFAULT_RATE_LIMITS.maxConcurrency)),
+      maxPagesPerJob: Math.max(5, Math.min(50, Number(parsed.maxPagesPerJob) || DEFAULT_RATE_LIMITS.maxPagesPerJob)),
+      browserIntervalMs: Math.max(30_000, Math.min(60_000, Number(parsed.browserIntervalMs) || DEFAULT_RATE_LIMITS.browserIntervalMs)),
+      hourlyBrowserLimit: Math.max(5, Math.min(20, Number(parsed.hourlyBrowserLimit) || DEFAULT_RATE_LIMITS.hourlyBrowserLimit)),
+      maxBrowserAds: Math.max(1, Math.min(20, Number(parsed.maxBrowserAds) || DEFAULT_RATE_LIMITS.maxBrowserAds)),
       adaptiveBackoff: parsed.adaptiveBackoff === undefined ? DEFAULT_RATE_LIMITS.adaptiveBackoff : Boolean(parsed.adaptiveBackoff),
       maxLoginAttempts: Math.max(3, Math.min(20, Number(parsed.maxLoginAttempts) || DEFAULT_RATE_LIMITS.maxLoginAttempts)),
       lockoutMinutes: Math.max(1, Math.min(30, Number(parsed.lockoutMinutes) || DEFAULT_RATE_LIMITS.lockoutMinutes)),
@@ -532,13 +560,13 @@ export function getRateLimitConfig(): RateLimitConfig {
 export function saveRateLimitConfig(updates: Partial<RateLimitConfig>): RateLimitConfig {
   const current = getRateLimitConfig();
   const merged: RateLimitConfig = {
-    crawlDelayMs: Math.max(1_000, Math.min(60_000, Number(updates.crawlDelayMs ?? current.crawlDelayMs))),
+    crawlDelayMs: Math.max(15_000, Math.min(60_000, Number(updates.crawlDelayMs ?? current.crawlDelayMs))),
     crawlJitterMs: Math.max(0, Math.min(15_000, Number(updates.crawlJitterMs ?? current.crawlJitterMs))),
-    maxConcurrency: Math.max(1, Math.min(8, Number(updates.maxConcurrency ?? current.maxConcurrency))),
-    maxPagesPerJob: Math.max(5, Math.min(200, Number(updates.maxPagesPerJob ?? current.maxPagesPerJob))),
-    browserIntervalMs: Math.max(2_000, Math.min(60_000, Number(updates.browserIntervalMs ?? current.browserIntervalMs))),
-    hourlyBrowserLimit: Math.max(5, Math.min(500, Number(updates.hourlyBrowserLimit ?? current.hourlyBrowserLimit))),
-    maxBrowserAds: Math.max(1, Math.min(100, Number(updates.maxBrowserAds ?? current.maxBrowserAds))),
+    maxConcurrency: Math.max(1, Math.min(2, Number(updates.maxConcurrency ?? current.maxConcurrency))),
+    maxPagesPerJob: Math.max(5, Math.min(50, Number(updates.maxPagesPerJob ?? current.maxPagesPerJob))),
+    browserIntervalMs: Math.max(30_000, Math.min(60_000, Number(updates.browserIntervalMs ?? current.browserIntervalMs))),
+    hourlyBrowserLimit: Math.max(5, Math.min(20, Number(updates.hourlyBrowserLimit ?? current.hourlyBrowserLimit))),
+    maxBrowserAds: Math.max(1, Math.min(20, Number(updates.maxBrowserAds ?? current.maxBrowserAds))),
     adaptiveBackoff: updates.adaptiveBackoff === undefined ? current.adaptiveBackoff : Boolean(updates.adaptiveBackoff),
     maxLoginAttempts: Math.max(3, Math.min(20, Number(updates.maxLoginAttempts ?? current.maxLoginAttempts))),
     lockoutMinutes: Math.max(1, Math.min(30, Number(updates.lockoutMinutes ?? current.lockoutMinutes))),

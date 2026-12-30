@@ -33,10 +33,41 @@ import { setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMa
 import { activateLicenseToken, clearStoredLicense, evaluateCurrentLicense, installLicenseMiddleware } from './license-guard.js';
 import { applyDesktopUpdateNow, checkForUpdatesNow, getAutoUpdateState, startAutoUpdateScheduler } from './auto-updater.js';
 import { MESSENGER_PLATFORMS, parseRecipientInput, renderOutreachMessage, type MessengerPlatform } from '../shared/outreach.js';
-import { assertValidPlatform, createOutreachCampaign, deleteOutreachTemplate, ensureOutreachSchema, getOutreachCampaign, listOutreachCampaigns, listOutreachTemplates, outreachSummaryStats, saveOutreachTemplate } from './outreach-db.js';
+import { assertValidPlatform, addToBlacklist, approveOutreachItems, createOutreachCampaign, deleteOutreachTemplate, ensureOutreachSchema, getOutreachCampaign, listBlacklist, listOutreachCampaigns, listOutreachTemplates, outreachSummaryStats, removeFromBlacklist, saveOutreachTemplate } from './outreach-db.js';
 import { activeOutreachCount, cancelOutreachCampaign, pauseOutreachCampaign, retryFailedOutreachItems, skipOutreachItem, startOutreachCampaign } from './outreach-worker.js';
-import { installAgentApi } from './agent-api.js';
+import { getAgentApiEnabled, installAgentApi } from './agent-api.js';
 import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel } from './cloud-relay.js';
+import { installTrustRoutes } from './trust-routes.js';
+import { evaluatePlanExportLimit, installBillingRoutes } from './plan-guard.js';
+import { installSetupHealthRoutes } from './setup-health.js';
+import { installOnboardingRoutes } from './onboarding-routes.js';
+import { installSourceHealthRoutes } from './source-health.js';
+import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler } from './data-safety.js';
+import { createDefaultLogger } from './logger.js';
+import { installObservabilityRoutes } from './observability.js';
+import { installLeadScoringRoutes } from './scoring-routes.js';
+import { installDedupRoutes } from './dedup-merge.js';
+import { installCrmRoutes } from './crm-routes.js';
+import { installOutreachSequenceRoutes } from './outreach-sequences.js';
+import { installCampaignAnalyticsRoutes } from './campaign-analytics.js';
+import { installTargetingRoutes } from './targeting-routes.js';
+import { installEnrichmentRoutes } from './enrichment.js';
+import { installImportExportProRoutes } from './import-export-pro.js';
+import { installTeamRoutes } from './team-routes.js';
+import { installCompetitorWatchRoutes } from './competitor-watch.js';
+import { installAiAssistRoutes } from './ai-assist.js';
+import { installAutomationRoutes } from './automation-rules.js';
+import { installIntegrationsRoutes } from './integrations-routes.js';
+import { installWorkspaceRoutes } from './workspaces-routes.js';
+import { installSourceExpansionRoutes } from './directory-adapter-template.js';
+import { installMotivationalDashboardRoutes } from './motivational-dashboard.js';
+import { installMobileCompanionRoutes } from './mobile-pairing.js';
+import { installPlaybooksRoutes } from './playbooks-routes.js';
+import { installComplianceRoutes } from './compliance-routes.js';
+import { installPerformanceRoutes } from './performance.js';
+import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
+import { databasePath, reopenDatabase } from './db.js';
+import { dirname, join as joinPath } from 'node:path';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -62,20 +93,16 @@ ensureBusinessContactSchema(db);
 ensureOutreachSchema();
 applyRuntimeRateLimits(getRateLimitConfig());
 
-function constantTimeTokenMatch(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
-  const ba = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-}
-
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use((request, response, next) => {
   const host = String(request.headers.host || '').split(':')[0]?.toLowerCase();
   const isForwardedTunnel = Boolean(request.headers['cf-connecting-ip'] || request.headers['x-forwarded-host']);
-  const isAgentPublicRoute = request.path === '/api/openapi.json' || (request.path.startsWith('/api/v1/') && !request.path.startsWith('/api/v1/key') && !request.path.startsWith('/api/v1/cloud-relay') && !request.path.startsWith('/api/v1/tunnel'));
-  if (!isAgentPublicRoute && !isForwardedTunnel && host && host !== '127.0.0.1' && host !== 'localhost') {
+  const isAgentPublicRoute =
+    isForwardedTunnel
+    && getAgentApiEnabled()
+    && (request.path === '/api/openapi.json' || (request.path.startsWith('/api/v1/') && !request.path.startsWith('/api/v1/key') && !request.path.startsWith('/api/v1/cloud-relay') && !request.path.startsWith('/api/v1/tunnel')));
+  if (!isAgentPublicRoute && host && host !== '127.0.0.1' && host !== 'localhost') {
     response.status(403).json({ error: 'دسترسی فقط از همین دستگاه مجاز است.' });
     return;
   }
@@ -108,7 +135,11 @@ app.use(cors({
     callback(null, allowed.has(origin) || origin.startsWith('chrome-extension://'));
   },
 }));
-app.use(express.json({ limit: '2mb' }));
+const defaultJsonParser = express.json({ limit: '2mb' });
+app.use((request, response, next) => {
+  if (request.path === '/api/trust/verify-backup-file') return next();
+  return defaultJsonParser(request, response, next);
+});
 let databaseQueue=Promise.resolve();
 app.use('/api',async(request,response,next)=>{
   if(!isVercel||request.path==='/health'||request.path==='/auth/login')return next();
@@ -146,11 +177,6 @@ const sessionSecret = process.env.APP_SESSION_SECRET;
 const authConfigured = Boolean(passwordHash && sessionSecret);
 const sessionCookie = 'lead_radar_session';
 const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
-
-function equalHex(left: string, right: string): boolean {
-  if (!/^[0-9a-f]{64}$/i.test(left) || !/^[0-9a-f]{64}$/i.test(right)) return false;
-  return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
-}
 
 function isAuthenticated(request: express.Request): boolean {
   if (!authConfigured) return !isVercel;
@@ -296,7 +322,7 @@ app.use('/api', (request, response, next) => {
   const isPanelOnlyV1 = request.path.startsWith('/v1/key')
     || request.path.startsWith('/v1/cloud-relay')
     || request.path.startsWith('/v1/tunnel');
-  if (request.path === '/openapi.json' || (request.path.startsWith('/v1/') && !isPanelOnlyV1)) {
+  if (request.path === '/openapi.json' || request.path.startsWith('/billing/') || request.path.startsWith('/setup/') || (request.path.startsWith('/v1/') && !isPanelOnlyV1)) {
     return next();
   }
   if (isPanelOnlyV1 && Boolean(request.headers['cf-connecting-ip'] || request.headers['x-forwarded-host'])) {
@@ -308,6 +334,37 @@ app.use('/api', (request, response, next) => {
 });
 installAgentApi(app, isAuthenticated);
 installCloudRelayRoutes(app, port);
+installTrustRoutes(app);
+installBillingRoutes(app);
+installSetupHealthRoutes(app, { isAuthenticated, authConfigured });
+installOnboardingRoutes(app);
+installSourceHealthRoutes(app);
+const backupDir = process.env.LEAD_RADAR_BACKUP_DIR || joinPath(dirname(databasePath), 'backups');
+installDataSafetyRoutes(app, { getDb: () => db, backupDir, dbPath: databasePath, reopenFn: () => { reopenDatabase(); } });
+recoverInterruptedRuns(db);
+const appLogger = createDefaultLogger(dirname(databasePath));
+appLogger.info('server', 'startup', 'سرویس محلی رادار سرنخ راه‌اندازی شد');
+installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger: appLogger });
+installLeadScoringRoutes(app);
+installDedupRoutes(app);
+installCrmRoutes(app);
+installOutreachSequenceRoutes(app);
+installCampaignAnalyticsRoutes(app);
+installTargetingRoutes(app);
+installEnrichmentRoutes(app);
+installImportExportProRoutes(app);
+installTeamRoutes(app);
+installCompetitorWatchRoutes(app);
+installAiAssistRoutes(app);
+installAutomationRoutes(app);
+installIntegrationsRoutes(app);
+installWorkspaceRoutes(app);
+installSourceExpansionRoutes(app);
+installMotivationalDashboardRoutes(app);
+installMobileCompanionRoutes(app);
+installPlaybooksRoutes(app);
+installComplianceRoutes(app);
+installPerformanceRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
@@ -451,6 +508,21 @@ app.get('/api/outreach/campaigns/:id', (request, response) => {
   if (!detail) return response.status(404).json({ error: 'کمپین یافت نشد.' });
   response.json(detail);
 });
+app.get('/api/outreach/blacklist', (_request, response) => response.json(listBlacklist()));
+app.post('/api/outreach/blacklist', async (request, response) => {
+  try {
+    const entry = addToBlacklist(String(request.body?.phone ?? ''), String(request.body?.reason ?? ''), String(request.body?.source ?? 'manual'));
+    await persistDatabase();
+    response.status(201).json(entry);
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ثبت در لیست سیاه انجام نشد.' });
+  }
+});
+app.delete('/api/outreach/blacklist/:phone', async (request, response) => {
+  const removed = removeFromBlacklist(String(request.params.phone ?? ''));
+  if (removed) await persistDatabase();
+  response.status(removed ? 200 : 404).json({ ok: removed });
+});
 app.post('/api/outreach/campaigns', (request, response) => {
   try {
     const body = request.body ?? {};
@@ -464,14 +536,24 @@ app.post('/api/outreach/campaigns', (request, response) => {
       batchSize: body.batchSize,
       batchPauseMs: body.batchPauseMs,
       dailyLimit: body.dailyLimit,
+      firstMessageApproved: body.firstMessageApproved === true,
     });
     if (body.autoStart === true) {
       startOutreachCampaign(result.campaign.id);
     }
-    response.status(201).json(getOutreachCampaign(result.campaign.id));
+    response.status(201).json({ ...getOutreachCampaign(result.campaign.id), blacklistedCount: result.blacklistedCount });
   } catch (error) {
     response.status(400).json({ error: error instanceof Error ? error.message : 'ساخت کمپین انجام نشد.' });
   }
+});
+app.post('/api/outreach/campaigns/:id/approve', async (request, response) => {
+  const id = Number(request.params.id);
+  const existing = getOutreachCampaign(id);
+  if (!existing) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  const itemIds = Array.isArray(request.body?.itemIds) ? request.body.itemIds.map(Number).filter(Number.isFinite) : undefined;
+  const approvedCount = approveOutreachItems(id, itemIds);
+  await persistDatabase();
+  response.json({ ...getOutreachCampaign(id), approvedCount });
 });
 app.post('/api/outreach/campaigns/:id/start', (request, response) => {
   try {
@@ -560,8 +642,13 @@ app.post('/api/business-contacts',(request,response)=>{
   catch(error){response.status(400).json({error:error instanceof Error?error.message:'ثبت کسب‌وکار ممکن نشد.'});}
 });
 app.get('/api/business-contacts/export.xlsx',async(request,response)=>{
-  try{const contacts=businessContactExportAds(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')});response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-business.xlsx"');response.send(await adsWorkbook(contacts,'تماس‌های عمومی کسب‌وکارها'));}
-  catch(error){response.status(400).json({error:error instanceof Error?error.message:'خروجی ساخته نشد.'});}
+  try{
+    const contacts=businessContactExportAds(db,{source:String(request.query.source||''),city:String(request.query.city||''),search:String(request.query.search||'')});
+    const gate=evaluatePlanExportLimit(contacts.length,request.query as Record<string,unknown>);
+    if(!gate.allowed)return response.status(gate.status).json(gate);
+    const out=gate.sliceTo!==null?contacts.slice(0,gate.sliceTo):contacts;
+    response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-business.xlsx"');response.send(await adsWorkbook(out,'تماس‌های عمومی کسب‌وکارها'));
+  }catch(error){response.status(400).json({error:error instanceof Error?error.message:'خروجی ساخته نشد.'});}
 });
 app.get('/api/backup.sqlite',async(_request,response)=>{
   try{const bytes=await databaseBackup(db);response.setHeader('content-type','application/vnd.sqlite3');response.setHeader('content-disposition',`attachment; filename="lead-radar-backup-${new Date().toISOString().slice(0,10)}.sqlite"`);response.send(bytes);}
@@ -719,8 +806,8 @@ app.post('/api/projects', async (request, response) => {
     const source = allowedSources.includes(body.source as SourceId) ? body.source as SourceId : 'auto';
     const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 12) : String(body.keywords ?? '').split(/[،,]/).map((item) => item.trim()).filter(Boolean).slice(0, 12);
     const config = getRateLimitConfig();
-    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 200, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
-    const delayMs = Math.max(1_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
+    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 50, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
+    const delayMs = Math.max(15_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
     const project = createProject({ name, targetUrl, source, city: String(body.city ?? '').trim().slice(0, 80), keywords, maxPages, delayMs });
     await persistDatabase();
     response.status(201).json(project);
@@ -794,41 +881,45 @@ app.post('/api/leads/bulk-delete', async (request, response) => {
   response.json({ ok: true, changed });
 });
 
-function csvCell(value: unknown): string {
-  return safeCsvCell(value);
-}
-
-function sendCsv(response: express.Response, leads: Lead[], name: string): void {
-  const header = ['عنوان', 'شماره تماس', 'شهر', 'دسته‌بندی', 'منبع', 'امتیاز', 'وضعیت', 'لینک', 'تاریخ'];
-  const rows = leads.map((lead) => [lead.title, lead.phone, lead.city, lead.category, lead.source, lead.score, lead.status, lead.url, lead.discoveredAt]);
-  const csv = `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}`;
-  response.setHeader('content-type', 'text/csv; charset=utf-8');
-  response.setHeader('content-disposition', `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.csv"`);
-  response.send(csv);
-}
-
 app.get('/api/export.csv', (request, response) => {
   const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
-  sendCsv(response, listLeads({ projectId, limit: 100_000 }), 'lead-radar');
+  const rows = listLeads({ projectId, excludeDemo: request.query.includeDemo !== '1', limit: 100_000 });
+  const gate = evaluatePlanExportLimit(rows.length, request.query as Record<string, unknown>);
+  if (!gate.allowed) return response.status(gate.status).json(gate);
+  sendCsv(response, gate.sliceTo !== null ? rows.slice(0, gate.sliceTo) : rows, 'lead-radar');
 });
 app.get('/api/export/all.xlsx',async(request,response)=>{
   try {
     const count=Number((db.prepare('SELECT COUNT(*) n FROM leads').get() as {n:number}).n);
     if(count>100000)throw new Error('بانک منابع عمومی بیش از سقف خروجی یکجا است؛ خروجی ناقص ساخته نشد.');
-    const groups=[{origin:'بانک محلی تماس‌های عمومی',ads:enrichBusinessLeads(db,listLeads({limit:100000})).map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,contact_source:lead.contactSource||'public-html',website:lead.website||'',address:lead.address||'',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))},{origin:'بانک محلی افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
+    const excludeDemo = request.query.includeDemo !== '1';
+    const groups=[{origin:'بانک محلی تماس‌های عمومی',ads:enrichBusinessLeads(db,listLeads({excludeDemo,limit:100000})).map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,contact_source:lead.contactSource||'public-html',website:lead.website||'',address:lead.address||'',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))},{origin:'بانک محلی افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
     if(request.query.includeCompanion==='1'){
       groups.push({origin:'مرورگر محلی',ads:await companionExportAds()});
     }
-    const bytes=await adsWorkbook(combineExportAds(groups),'خروجی کلی تمام بانک‌ها', { includeSummary: true });
+    const combined=combineExportAds(groups);
+    const gate=evaluatePlanExportLimit(combined.length,request.query as Record<string,unknown>);
+    if(!gate.allowed)return response.status(gate.status).json(gate);
+    const finalRows=gate.sliceTo!==null?combined.slice(0,gate.sliceTo):combined;
+    const bytes=await adsWorkbook(finalRows,'خروجی کلی تمام بانک‌ها', { includeSummary: true });
     response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar-all.xlsx"');response.send(bytes);
   }catch(error){response.status(503).json({error:error instanceof Error&&/خروجی|بانک|داده/.test(error.message)?error.message:'همراه محلی در دسترس نیست؛ آن را اجرا کن تا خروجی کلی کامل ساخته شود.'});}
 });
-app.get('/api/export.xlsx',async(request,response)=>{const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000})),request.query);response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(leads.map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:lead.note||'',saved_at:lead.discoveredAt,website:lead.website||'',address:lead.address||'',rating:lead.rating||'',review_count:lead.reviewCount||0,opening_hours:lead.openingHours||'',coordinates:lead.coordinates||'',email:lead.email||'',social_links:lead.socialLinks||'',contact_source:lead.contactSource||'public-html',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])})), 'بانک سرنخ‌ها', { includeSummary: request.query.summary === '1' }));});
+app.get('/api/export.xlsx',async(request,response)=>{
+  const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,excludeDemo:request.query.includeDemo!=='1',limit:100000})),request.query);
+  const gate=evaluatePlanExportLimit(leads.length,request.query as Record<string,unknown>);
+  if(!gate.allowed)return response.status(gate.status).json(gate);
+  const out=gate.sliceTo!==null?leads.slice(0,gate.sliceTo):leads;
+  response.setHeader('content-type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');response.setHeader('content-disposition','attachment; filename="lead-radar.xlsx"');response.send(await adsWorkbook(out.map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:lead.note||'',saved_at:lead.discoveredAt,website:lead.website||'',address:lead.address||'',rating:lead.rating||'',review_count:lead.reviewCount||0,opening_hours:lead.openingHours||'',coordinates:lead.coordinates||'',email:lead.email||'',social_links:lead.socialLinks||'',contact_source:lead.contactSource||'public-html',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])})), 'بانک سرنخ‌ها', { includeSummary: request.query.summary === '1' }));
+});
 
 app.get('/api/campaigns/:id/export.csv', (request, response) => {
   const campaign = getCampaign(Number(request.params.id));
   if (!campaign) return response.status(404).json({ error: 'پویش پیدا نشد.' });
-  sendCsv(response, listLeads({ campaignId: campaign.id, limit: 100_000 }), `lead-radar-campaign-${campaign.id}`);
+  const rows = listLeads({ campaignId: campaign.id, excludeDemo: request.query.includeDemo !== '1', limit: 100_000 });
+  const gate = evaluatePlanExportLimit(rows.length, request.query as Record<string, unknown>);
+  if (!gate.allowed) return response.status(gate.status).json(gate);
+  sendCsv(response, gate.sliceTo !== null ? rows.slice(0, gate.sliceTo) : rows, `lead-radar-campaign-${campaign.id}`);
 });
 
 const webRoot = resolve('dist/web');
@@ -846,7 +937,10 @@ app.use((error: Error & { status?: number; type?: string }, _request: express.Re
 });
 
 if (!isVercel) {
-  const server = app.listen(port, '127.0.0.1', () => console.log(`Lead Radar API: http://127.0.0.1:${port}`));
+  const server = app.listen(port, '127.0.0.1', () => {
+    startBackupScheduler(() => db, backupDir, { intervalMs: 12 * 60 * 60 * 1000, maxRetention: 14 });
+    console.log(`Lead Radar API: http://127.0.0.1:${port}`);
+  });
   attachExtensionWebSocket(server);
   startAutoUpdateScheduler();
   startCloudRelayScheduler();

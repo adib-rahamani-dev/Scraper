@@ -93,7 +93,7 @@ async function clampCooldowns(cfg){
   const now=Date.now(),updates={};
   for(const s of allSources){
     const per=cfg.perSourceLimits?.[s];
-    const intervalMs=Math.max(1000,Math.min(60000,Number(per?.intervalMs??cfg.browserIntervalMs)||30000));
+    const intervalMs=Math.max(30000,Math.min(60000,Number(per?.intervalMs??cfg.browserIntervalMs)||30000));
     for(const k of [`capture-next-${s}`,`business-auto-next-${s}`]){
       const val=Number(stored[k]||0);
       if(val>now+intervalMs)updates[k]=now+intervalMs;
@@ -108,6 +108,9 @@ async function syncRateLimitFromServer(rateLimit){
     if(rateLimit.perSourceLimits && typeof rateLimit.perSourceLimits==='object'){
       merged.perSourceLimits={...(prev.perSourceLimits||{}),...rateLimit.perSourceLimits};
     }
+    merged.browserIntervalMs=Math.max(30000,Math.min(60000,Number(merged.browserIntervalMs)||30000));
+    merged.hourlyBrowserLimit=Math.max(5,Math.min(20,Math.round(Number(merged.hourlyBrowserLimit)||20)));
+    merged.maxBrowserAds=Math.max(1,Math.min(20,Math.round(Number(merged.maxBrowserAds)||20)));
     await chrome.storage.local.set({rateLimitConfig:merged});
     await clampCooldowns(merged).catch(()=>{});
     pushBridgeStatus();
@@ -119,9 +122,9 @@ async function effectiveLimits(source){
   const {rateLimitConfig:cfg}=await chrome.storage.local.get('rateLimitConfig');
   if(!cfg || typeof cfg!=='object')return {intervalMs:30000,hourlyLimit:20,maxAds:20};
   const perSource=cfg.perSourceLimits?.[source];
-  const intervalMs=Math.max(1000,Math.min(60000,Number(perSource?.intervalMs??cfg.browserIntervalMs)||30000));
-  const hourlyLimit=Math.max(5,Math.min(500,Math.round(Number(perSource?.hourlyLimit??cfg.hourlyBrowserLimit)||20)));
-  const maxAds=Math.max(1,Math.min(100,Math.round(Number(perSource?.maxAds??cfg.maxBrowserAds)||20)));
+  const intervalMs=Math.max(30000,Math.min(60000,Number(perSource?.intervalMs??cfg.browserIntervalMs)||30000));
+  const hourlyLimit=Math.max(5,Math.min(20,Math.round(Number(perSource?.hourlyLimit??cfg.hourlyBrowserLimit)||20)));
+  const maxAds=Math.max(1,Math.min(20,Math.round(Number(perSource?.maxAds??cfg.maxBrowserAds)||20)));
   return {intervalMs,hourlyLimit,maxAds};
 }
 async function api(path,body,method='POST',timeout=25000) {
@@ -439,16 +442,6 @@ async function handleExtensionCommand(message,sender){
       const {rateLimitConfig}=await chrome.storage.local.get('rateLimitConfig');
       return {rateLimit:rateLimitConfig||null,sources:await collectQuotaTelemetry()};
     }
-    if((own||panel)&&action==='reset-rate-limit'){
-      const targetSource=message.source;
-      const targets=targetSource?[targetSource]:['divar','sheypoor','google-maps','neshan','balad','avval'];
-      for(const s of targets){
-        await chrome.storage.local.remove(`capture-hour-${s}`);
-        await chrome.storage.local.remove(`capture-next-${s}`);
-        await chrome.storage.local.remove(`business-auto-next-${s}`);
-      }
-      return {ok:true,sources:await collectQuotaTelemetry()};
-    }
     if((own||panel)&&action==='manual-contact'){
       return await api('/api/extension/manual-contact',message.payload||message,'POST',10000);
     }
@@ -536,7 +529,7 @@ async function handleExtensionCommand(message,sender){
       await chrome.storage.local.set({[key]:Date.now()+intervalMs});return {allowed:true,intervalMs};
     });
     if(action==='contact-finish'&&hosts[source]&&sender.tab)return serial(async()=>finishSelectedContact({source,tabId:sender.tab.id,url:official(message.url,source,'v'),requestId:message.requestId},message.success===true,String(message.message||'ثبت تماس انجام نشد؛ صف برای بررسی محفوظ ماند.').slice(0,300)));
-    if(panel&&!['status','configure','configure-rate-limit','rate-limit-status','reset-rate-limit','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options'].includes(action))throw new Error('دستور پنل نامعتبر است.');
+    if(panel&&!['status','configure','configure-rate-limit','rate-limit-status','login','login-status','reveal-contact','capture-business','search','stop','resume','focus','focus-contact','clear-contact-alert','options'].includes(action))throw new Error('دستور پنل نامعتبر است.');
     if(action==='locations'&&own)return api('/api/extension/locations',undefined,'GET');
     if(action==='login-status'&&(own||panel)){
       const results=[];

@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Test, Build & Extension Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package & verify Chrome MV3 extension
+        run: |
+          npm run package:extension
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const manifest = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+            const meta = JSON.parse(fs.readFileSync("src/web/public/lead-radar-extension.json", "utf8"));
+            const zip = fs.readFileSync("src/web/public/lead-radar-extension.zip");
+            const actualSha = crypto.createHash("sha256").update(zip).digest("hex");
+            if (manifest.manifest_version !== 3) throw new Error("Expected MV3 manifest");
+            if (meta.version !== manifest.version) throw new Error("Extension version mismatch");
+            if (actualSha !== meta.sha256) throw new Error("Extension zip SHA-256 mismatch");
+            console.log("Extension verified:", meta.version, actualSha.slice(0, 12), zip.length, "bytes");
+          '
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run test suite with JSON report
+        run: npx vitest run --config vitest.config.ts --reporter=default --reporter=json --outputFile=artifacts/test-results.json
+
+      - name: Build web and server bundles
+        run: npm run build
+
+      - name: Publish test summary
+        if: always()
+        run: |
+          if [ -f artifacts/test-results.json ]; then
+            node -e '
+              const fs = require("node:fs");
+              const r = JSON.parse(fs.readFileSync("artifacts/test-results.json", "utf8"));
+              const line = `### Test Summary\n- Total test suites: ${r.numTotalTestSuites}\n- Passed tests: ${r.numPassedTests}\n- Failed tests: ${r.numFailedTests}\n- Skipped/Pending: ${r.numPendingTests}\n`;
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line);
+            '
+          fi
+
+      - name: Upload test report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: artifacts/test-results.json
+          if-no-files-found: ignore
+
+  release-gate:
+    name: Release Gate (requires green CI)
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm CI passed before release
+        run: echo "CI verification passed for ${{ github.ref }}. Release may proceed (Authenticode signing still requires Windows release runner)."

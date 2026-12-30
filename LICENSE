@@ -1,0 +1,75 @@
+# مجوز تجاری اختصاصی — رادار سرنخ (Lead Radar Studio)
+
+## خلاصه فارسی برای مشتریان و خریداران (الزام‌آور به‌همراه متن حقوقی انگلیسی)
+
+1. **نوع مجوز:** نرم‌افزار تجاری اختصاصی (Proprietary Commercial Software). تمامی حقوق مادی و معنوی کد منبع، طراحی رابط کاربری، افزونه مرورگر، سرویس همراه، مستندات و بسته‌های به‌روزرسانی متعلق به **رادار سرنخ (Lead Radar Studio)** است.
+2. **حق استفاده (لایسنس سخت‌افزاری):** هر کلید لایسنس معتبر (`LR1....`) صرفاً حق استفادهٔ غیرانحصاری و غیرقابل انتقال روی **یک دستگاه ویندوزی** منطبق با شناسهٔ سخت‌افزاری (`HWID`) را برای مدت و سطح پلن خریداری‌شده (Trial / Basic / Pro / Team) اعطا می‌کند.
+3. **مالکیت ۱۰۰٪ داده‌ها متعلق به مشتری است:** تمام سرنخ‌ها، یادداشت‌ها، قالب‌های پیام، خروجی‌های CSV/XLSX و فایل‌های پایگاه داده SQLite که روی رایانه شما ایجاد یا ذخیره می‌شوند، **کاملاً متعلق به شما** هستند. هیچ‌یک از این داده‌ها به‌صورت خودکار به سرور فروشنده یا شخص ثالث ارسال نمی‌شود (مگر در صورت فعال‌سازی آگاهانه و صریح قابلیت‌های اختیاری توسط خود شما).
+4. **محدودیت‌ها:** کپی، توزیع مجدد، فروش مجدد، اجاره، مهندسی معکوس، دورزدن قفل سخت‌افزاری یا حذف اعلان‌های مالکیت معنوی بدون اجازهٔ کتبی ناشر ممنوع است.
+5. **استفادهٔ مسئولانه و انطباق ایمنی:** استفاده از نرم‌افزار باید صرفاً برای جمع‌آوری داده‌های عمومی کسب‌وکارها یا با رضایت مستقیم مخاطب و با رعایت قوانین جاری، `robots.txt`، محدودیت نرخ درخواست و احترام به درخواست لغو اشتراک (لیست سیاه) باشد. هرگونه استفادهٔ اسپم، دورزدن کپچا یا برداشت انبوه شماره‌های شخصی ممنوع و خارج از تعهد ناشر است.
+6. **مسئولیت و گارانتی:** نرم‌افزار «همان‌گونه که هست» (AS IS) ارائه می‌شود. ناشر متعهد به رفع خطاهای فنی و حفظ سازگاری به‌روزرسانی‌ها در دورهٔ لایسنس فعال است، اما مسئولیت تغییرات ساختار سایت‌های شخص ثالث یا استفادهٔ مغایر با شرایط آن سایت‌ها بر عهدهٔ کاربر است.
+
+---
+
+## Proprietary Commercial Software License Agreement (English Legal Text)
+
+Copyright (c) 2026 Lead Radar Studio (رادار سرنخ). All rights reserved.
+
+This software and its associated documentation, binaries, browser extension,
+installer packages, and update manifests (collectively, the "Software") are
+proprietary and confidential works protected by applicable copyright and
+intellectual property laws.
+
+### 1. Grant of License
+Subject to full compliance with this Agreement and payment of applicable fees
+(or issuance of a valid trial license), the Licensor grants you a limited,
+non-exclusive, non-transferable, revocable license to install and operate the
+Software solely on the number of hardware-bound devices (`HWID`) and feature
+tier (`Trial`, `Basic`, `Pro`, or `Team`) specified in your signed license
+token (`LR1.*`).
+
+### 2. Customer Data Ownership
+All business leads, notes, outreach templates, campaign logs, exports, and
+SQLite databases stored locally on your machine by the Software remain 100%
+your exclusive property. By default, the Software does not transmit your lead
+database to the Licensor or any third party; only license status/revocation
+checks and signed software update checks contact external endpoints unless you
+explicitly opt in to optional cloud/API features.
+
+### 3. Restrictions
+You may NOT:
+- Copy, distribute, sublicense, rent, lease, publish, or resell the Software or
+  any license token to third parties.
+- Reverse engineer, decompile, disassemble, or attempt to bypass HWID binding,
+  release encryption, rate limits, or safety guardrails.
+- Use the Software to bypass CAPTCHAs, scrape prohibited private personal data,
+  send unsolicited bulk spam, or violate applicable laws or third-party terms
+  of service.
+
+### 4. Termination
+This license terminates automatically if you fail to comply with any term of
+this Agreement or upon expiration or revocation of your license token. Local
+customer data remains accessible for backup and ownership rights survive
+termination.
+
+### 5. Disclaimer of Warranty & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE LICENSOR BE
+LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE
+DAMAGES, OR FOR LOSS OF DATA, REVENUE, OR PROFITS ARISING OUT OF THE USE OF OR
+INABILITY TO USE THE SOFTWARE.
+
+---
+
+## Third-Party Open-Source Attributions
+
+This Software incorporates open-source libraries distributed under their
+respective licenses (MIT, Apache-2.0, BSD, ISC, etc.), including but not
+limited to:
+- React, React DOM (MIT)
+- Express, Helmet, CORS (MIT)
+- ExcelJS (MIT)
+- Lucide React (ISC)
+- Vite & TypeScript (MIT / Apache-2.0)
+- Vazirmatn Persian font (SIL Open Font License 1.1)

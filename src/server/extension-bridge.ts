@@ -37,7 +37,6 @@ const ALLOWED_BRIDGE_ACTIONS = new Set([
   'options',
   'configure-rate-limit',
   'rate-limit-status',
-  'reset-rate-limit',
   'update-check',
   'update-apply',
   'update-status',

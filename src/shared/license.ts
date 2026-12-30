@@ -1,6 +1,6 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from 'node:crypto';
 
-export type LicensePlan = 'trial' | 'standard' | 'pro' | 'enterprise';
+export type LicensePlan = 'trial' | 'basic' | 'pro' | 'team' | 'standard' | 'enterprise';
 
 export type LicensePayload = {
   v: 1;
@@ -12,12 +12,12 @@ export type LicensePayload = {
   expiresAt: string | null;
   maxOfflineDays: number;
   features: string[];
-  wrappedCmk: string; // base64(iv[12] + tag[16] + ciphertext) encrypted with HKDF(hwidHash, lid)
+  wrappedCmk: string; // base64(iv[12] + tag[16] + ciphertext) encrypted with SHA-256(salt, hwidHash, lid)
 };
 
 export type LicenseTrustConfig = {
   format: 'lead-radar-license-trust-v1';
-  licensePublicKey: string; // Ed25519 SPKI PEM
+  licensePublicKey: string; // RSA-2048 SPKI PEM
   licenseServerUrl?: string;
 };
 
@@ -127,6 +127,23 @@ export function issueLicenseToken(params: {
   return signLicenseToken(payload, params.privateKeyPem);
 }
 
+export const LICENSE_ERROR_MESSAGES_FA: Record<string, string> = {
+  missing: 'برنامه فعال نشده است. کد لایسنس معتبر وارد کنید یا درخواست لایسنس آزمایشی ۷ روزه بدهید.',
+  malformed: 'فرمت یا ساختار کد لایسنس معتبر نیست. کلید را کامل و بدون فاصلهٔ اضافه کپی کنید.',
+  'invalid-signature': 'امضای دیجیتال لایسنس نامعتبر است یا دست‌کاری شده است.',
+  'hwid-mismatch': 'این لایسنس متعلق به سیستم دیگری است. اگر سخت‌افزارتان عوض شده، درخواست انتقال HWID ثبت کنید.',
+  revoked: 'این لایسنس ابطال شده است. برای بررسی یا بازیابی با پشتیبانی تماس بگیرید.',
+  'clock-rollback': 'اختلاف غیرعادی در تاریخ و ساعت سیستم شناسایی شد. ساعت ویندوز را روی حالت خودکار قرار دهید.',
+  expired: 'مدت اعتبار لایسنس به پایان رسیده است. برای تمدید بدون از دست رفتن اطلاعات اقدام کنید.',
+};
+
+export const DEFAULT_OFFLINE_GRACE_DAYS = 7;
+export const DEFAULT_EXPIRING_ALERT_DAYS = 7;
+
+export function isLicenseExpiringSoon(daysRemaining: number | null | undefined, thresholdDays = DEFAULT_EXPIRING_ALERT_DAYS): boolean {
+  return typeof daysRemaining === 'number' && Number.isFinite(daysRemaining) && daysRemaining > 0 && daysRemaining <= thresholdDays;
+}
+
 export function verifyLicenseToken(
   token: string,
   options: {
@@ -202,12 +219,12 @@ export function verifyLicenseToken(
     return { valid: false, code: 'malformed', reason: 'تاریخ صدور لایسنس نامعتبر است.' };
   }
 
-  // Anti-clock-rollback guard (allow 15-minute clock skew, reject large backward jumps)
-  if (nowMs + 15 * 60_000 < issuedMs) {
+  // Anti-clock-rollback guard (allow 30-minute clock skew, reject large backward jumps)
+  if (nowMs + 30 * 60_000 < issuedMs) {
     return {
       valid: false,
       code: 'clock-rollback',
-      reason: 'ساعت سیستم به عقب برگردانده شده است. ساعت ویندوز را همگام‌سازی کنید.',
+      reason: LICENSE_ERROR_MESSAGES_FA['clock-rollback'],
       payload,
     };
   }
@@ -215,7 +232,7 @@ export function verifyLicenseToken(
     return {
       valid: false,
       code: 'clock-rollback',
-      reason: 'تغییر غیرعادی ساعت سیستم شناسایی شد. تاریخ و زمان سیستم را اصلاح کنید.',
+      reason: LICENSE_ERROR_MESSAGES_FA['clock-rollback'],
       payload,
     };
   }
@@ -224,13 +241,13 @@ export function verifyLicenseToken(
   if (payload.expiresAt !== null) {
     const expMs = Date.parse(payload.expiresAt);
     if (!Number.isFinite(expMs)) {
-      return { valid: false, code: 'malformed', reason: 'تاریخ انقضای لایسنس نامعتبر است.' };
+      return { valid: false, code: 'malformed', reason: LICENSE_ERROR_MESSAGES_FA.malformed };
     }
     if (nowMs > expMs) {
       return {
         valid: false,
         code: 'expired',
-        reason: 'مدت اعتبار لایسنس به پایان رسیده است. برای تمدید اقدام کنید.',
+        reason: LICENSE_ERROR_MESSAGES_FA.expired,
         payload,
         daysRemaining: 0,
       };
@@ -245,7 +262,7 @@ export function verifyLicenseToken(
     return {
       valid: false,
       code: 'hwid-mismatch',
-      reason: 'کلید رمزگشایی با شناسه سخت‌افزاری این دستگاه تطابق ندارد.',
+      reason: LICENSE_ERROR_MESSAGES_FA['hwid-mismatch'],
       payload,
     };
   }
@@ -307,9 +324,9 @@ export function signClockAnchor(timestampMs: number, hwidHash: string): string {
 
 export function verifyClockAnchor(raw: string, hwidHash: string): number | null {
   const [ts, mac] = raw.trim().split('.');
-  if (!ts || !mac || !/^\d+$/.test(ts)) return null;
+  if (!ts || !mac || !/^\d+$/.test(ts) || !/^[0-9a-f]{64}$/i.test(mac)) return null;
   const expected = createHmac('sha256', `${CLOCK_HMAC_SALT}::${hwidHash}`).update(ts).digest('hex');
-  if (mac !== expected) return null;
+  if (!timingSafeEqual(Buffer.from(mac, 'hex'), Buffer.from(expected, 'hex'))) return null;
   const parsed = Number(ts);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }

@@ -1,8 +1,11 @@
 import { MESSENGER_PLATFORMS } from '../shared/outreach.js';
+import { isSyntheticDemoPhone } from '../shared/demo-dataset.js';
 import {
   assertValidPlatform,
   countSentTodayForPlatform,
   getOutreachCampaign,
+  hasPriorSentMessage,
+  isPhoneBlacklisted,
   refreshCampaignCounters,
   syncOutreachToLeadCrm,
   updateCampaignState,
@@ -60,6 +63,10 @@ export function startOutreachCampaign(campaignId: number): void {
   const pending = detail.items.filter((i) => i.status === 'pending');
   if (!pending.length) {
     throw new Error('هیچ مخاطب در صفی برای ارسال باقی نمانده است.');
+  }
+  const unapprovedFirst = pending.find((i) => !isPhoneBlacklisted(i.phone) && !i.approvedByHuman && !hasPriorSentMessage(i.phone));
+  if (unapprovedFirst) {
+    throw new Error('برای ارسال اولین پیام به هر سرنخ، ابتدا باید متن پیام را بررسی و تأیید انسانی کنید.');
   }
 
   const controller: CampaignController = { abort: false, fetchAbort: null };
@@ -163,6 +170,26 @@ async function runCampaignLoop(campaignId: number, controller: CampaignControlle
         status: 'completed',
         finishedAt: new Date().toISOString(),
         lastMessage: 'تمام پیام‌های صف پردازش شدند.',
+      });
+      break;
+    }
+
+    if (isSyntheticDemoPhone(nextItem.phone)) {
+      updateOutreachItemState(nextItem.id, 'skipped', 'شماره نمونه حالت دمو (ارسال واقعی انجام نشد)');
+      refreshCampaignCounters(campaignId);
+      continue;
+    }
+
+    if (isPhoneBlacklisted(nextItem.phone)) {
+      updateOutreachItemState(nextItem.id, 'skipped', 'در لیست سیاه / لغو اشتراک');
+      refreshCampaignCounters(campaignId);
+      continue;
+    }
+
+    if (!nextItem.approvedByHuman && !hasPriorSentMessage(nextItem.phone)) {
+      updateCampaignState(campaignId, {
+        status: 'paused',
+        lastMessage: 'برای ارسال اولین پیام به این سرنخ، ابتدا تأیید انسانی لازم است.',
       });
       break;
     }
