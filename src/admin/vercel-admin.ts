@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import express from 'express';
 import { formatHwidCode, issueLicenseToken, type LicensePlan } from '../shared/license.js';
 import { mountVercelCloudRelay } from './cloud-relay-routes.js';
+import { mountHwidResetRoutes } from './hwid-reset-routes.js';
 import {
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_TTL_MS,
@@ -669,6 +670,11 @@ export function createVercelAdminApp(): express.Express {
   };
 
   mountVercelCloudRelay(app, requireAdmin);
+  mountHwidResetRoutes(app, {
+    requireAdmin,
+    readLicenses: readLicensesBlob,
+    writeLicenses: writeLicensesBlob,
+  });
 
   app.use('/api/admin', requireAdmin);
 
@@ -694,7 +700,19 @@ export function createVercelAdminApp(): express.Express {
   app.get('/api/admin/customers', async (_req, res) => {
     try {
       const [items, sales] = await Promise.all([readLicensesBlob(), readSalesConfigBlob()]);
-      res.json({ items, sales });
+      const nowMs = Date.now();
+      const expiringLicenses = items
+        .filter((item) => item.status === 'active' && item.expiresAt)
+        .map((item) => ({
+          lid: item.lid,
+          customer: item.customer,
+          plan: item.plan,
+          expiresAt: item.expiresAt,
+          daysRemaining: Math.ceil((Date.parse(item.expiresAt!) - nowMs) / 86_400_000),
+        }))
+        .filter((item) => Number.isFinite(item.daysRemaining) && item.daysRemaining >= 0 && item.daysRemaining <= 7)
+        .sort((a, b) => a.daysRemaining - b.daysRemaining);
+      res.json({ items, sales, expiringLicenses });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خواندن اطلاعات ناموفق بود.' });
     }

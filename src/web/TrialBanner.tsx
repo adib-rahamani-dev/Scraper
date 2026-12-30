@@ -12,7 +12,7 @@ export default function TrialBanner({
 
   const isTrial = license.normalizedPlan === 'trial' || license.plan === 'trial';
   const days = license.daysRemaining;
-  const expiringSoon = days !== null && days <= 5;
+  const expiringSoon = days !== null && days <= 7;
 
   if (!isTrial && !expiringSoon) return null;
 

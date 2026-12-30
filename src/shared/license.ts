@@ -127,6 +127,23 @@ export function issueLicenseToken(params: {
   return signLicenseToken(payload, params.privateKeyPem);
 }
 
+export const LICENSE_ERROR_MESSAGES_FA: Record<string, string> = {
+  missing: 'برنامه فعال نشده است. کد لایسنس معتبر وارد کنید یا درخواست لایسنس آزمایشی ۷ روزه بدهید.',
+  malformed: 'فرمت یا ساختار کد لایسنس معتبر نیست. کلید را کامل و بدون فاصلهٔ اضافه کپی کنید.',
+  'invalid-signature': 'امضای دیجیتال لایسنس نامعتبر است یا دست‌کاری شده است.',
+  'hwid-mismatch': 'این لایسنس متعلق به سیستم دیگری است. اگر سخت‌افزارتان عوض شده، درخواست انتقال HWID ثبت کنید.',
+  revoked: 'این لایسنس ابطال شده است. برای بررسی یا بازیابی با پشتیبانی تماس بگیرید.',
+  'clock-rollback': 'اختلاف غیرعادی در تاریخ و ساعت سیستم شناسایی شد. ساعت ویندوز را روی حالت خودکار قرار دهید.',
+  expired: 'مدت اعتبار لایسنس به پایان رسیده است. برای تمدید بدون از دست رفتن اطلاعات اقدام کنید.',
+};
+
+export const DEFAULT_OFFLINE_GRACE_DAYS = 7;
+export const DEFAULT_EXPIRING_ALERT_DAYS = 7;
+
+export function isLicenseExpiringSoon(daysRemaining: number | null | undefined, thresholdDays = DEFAULT_EXPIRING_ALERT_DAYS): boolean {
+  return typeof daysRemaining === 'number' && Number.isFinite(daysRemaining) && daysRemaining > 0 && daysRemaining <= thresholdDays;
+}
+
 export function verifyLicenseToken(
   token: string,
   options: {
@@ -202,12 +219,12 @@ export function verifyLicenseToken(
     return { valid: false, code: 'malformed', reason: 'تاریخ صدور لایسنس نامعتبر است.' };
   }
 
-  // Anti-clock-rollback guard (allow 15-minute clock skew, reject large backward jumps)
-  if (nowMs + 15 * 60_000 < issuedMs) {
+  // Anti-clock-rollback guard (allow 30-minute clock skew, reject large backward jumps)
+  if (nowMs + 30 * 60_000 < issuedMs) {
     return {
       valid: false,
       code: 'clock-rollback',
-      reason: 'ساعت سیستم به عقب برگردانده شده است. ساعت ویندوز را همگام‌سازی کنید.',
+      reason: LICENSE_ERROR_MESSAGES_FA['clock-rollback'],
       payload,
     };
   }
@@ -215,7 +232,7 @@ export function verifyLicenseToken(
     return {
       valid: false,
       code: 'clock-rollback',
-      reason: 'تغییر غیرعادی ساعت سیستم شناسایی شد. تاریخ و زمان سیستم را اصلاح کنید.',
+      reason: LICENSE_ERROR_MESSAGES_FA['clock-rollback'],
       payload,
     };
   }
@@ -224,13 +241,13 @@ export function verifyLicenseToken(
   if (payload.expiresAt !== null) {
     const expMs = Date.parse(payload.expiresAt);
     if (!Number.isFinite(expMs)) {
-      return { valid: false, code: 'malformed', reason: 'تاریخ انقضای لایسنس نامعتبر است.' };
+      return { valid: false, code: 'malformed', reason: LICENSE_ERROR_MESSAGES_FA.malformed };
     }
     if (nowMs > expMs) {
       return {
         valid: false,
         code: 'expired',
-        reason: 'مدت اعتبار لایسنس به پایان رسیده است. برای تمدید اقدام کنید.',
+        reason: LICENSE_ERROR_MESSAGES_FA.expired,
         payload,
         daysRemaining: 0,
       };
@@ -245,7 +262,7 @@ export function verifyLicenseToken(
     return {
       valid: false,
       code: 'hwid-mismatch',
-      reason: 'کلید رمزگشایی با شناسه سخت‌افزاری این دستگاه تطابق ندارد.',
+      reason: LICENSE_ERROR_MESSAGES_FA['hwid-mismatch'],
       payload,
     };
   }
