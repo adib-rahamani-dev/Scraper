@@ -130,12 +130,12 @@ describe('v3.9.0 speed control & manual/quick capture', () => {
 
       await page.locator('#speed-section > summary').click();
       expect(await page.locator('#speed-form').isVisible()).toBe(true);
-      await page.locator('.speed-preset[data-preset="turbo"]').click();
-      expect(sentMessages.some((m: any) => m?.action === 'configure-rate-limit' && m?.rateLimit?.browserIntervalMs === 3000)).toBe(true);
+      await page.locator('.speed-preset[data-preset="standard"]').click();
+      expect(sentMessages.some((m: any) => m?.action === 'configure-rate-limit' && m?.rateLimit?.browserIntervalMs === 30000)).toBe(true);
 
       await page.locator('#capture-section > summary').click();
       expect(await page.locator('#capture-active').isVisible()).toBe(true);
-      expect(await page.locator('#toggle-auto-ad').isChecked()).toBe(true);
+      expect(await page.locator('#toggle-auto-ad').isChecked()).toBe(false);
 
       expect(await page.evaluate(() => (globalThis as any).document.documentElement.scrollWidth <= (globalThis as any).innerWidth)).toBe(true);
       expect(errors).toEqual([]);

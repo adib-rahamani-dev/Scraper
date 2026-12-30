@@ -114,7 +114,7 @@ export default function Overview({
         <div className="overview-hero-actions">
           {onOutreach && (
             <button type="button" className="ghost-button" onClick={onOutreach}>
-              <MessageCircle size={17} /> ارسال پیام انبوه
+              <MessageCircle size={17} /> استودیو پیام‌رسانی ایمن
             </button>
           )}
           <a className="ghost-button" href="/api/export/all.xlsx?includeSummary=1">

@@ -111,6 +111,15 @@ export type OutreachItem = {
   errorMessage: string;
   sentAt: string | null;
   createdAt: string;
+  approvedByHuman?: boolean;
+  approvedAt?: string | null;
+};
+
+export type BlacklistEntry = {
+  phone: string;
+  reason: string;
+  source: string;
+  createdAt: string;
 };
 
 export const DEFAULT_OUTREACH_TEMPLATES: Array<{ name: string; platform: MessengerPlatform | 'all'; body: string }> = [

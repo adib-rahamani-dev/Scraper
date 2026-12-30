@@ -33,9 +33,9 @@ import { setConfiguredBrowserInterval, setConfiguredHourlyLimit, setConfiguredMa
 import { activateLicenseToken, clearStoredLicense, evaluateCurrentLicense, installLicenseMiddleware } from './license-guard.js';
 import { applyDesktopUpdateNow, checkForUpdatesNow, getAutoUpdateState, startAutoUpdateScheduler } from './auto-updater.js';
 import { MESSENGER_PLATFORMS, parseRecipientInput, renderOutreachMessage, type MessengerPlatform } from '../shared/outreach.js';
-import { assertValidPlatform, createOutreachCampaign, deleteOutreachTemplate, ensureOutreachSchema, getOutreachCampaign, listOutreachCampaigns, listOutreachTemplates, outreachSummaryStats, saveOutreachTemplate } from './outreach-db.js';
+import { assertValidPlatform, addToBlacklist, approveOutreachItems, createOutreachCampaign, deleteOutreachTemplate, ensureOutreachSchema, getOutreachCampaign, listBlacklist, listOutreachCampaigns, listOutreachTemplates, outreachSummaryStats, removeFromBlacklist, saveOutreachTemplate } from './outreach-db.js';
 import { activeOutreachCount, cancelOutreachCampaign, pauseOutreachCampaign, retryFailedOutreachItems, skipOutreachItem, startOutreachCampaign } from './outreach-worker.js';
-import { installAgentApi } from './agent-api.js';
+import { getAgentApiEnabled, installAgentApi } from './agent-api.js';
 import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel } from './cloud-relay.js';
 
 function companionHeaders(): Record<string, string> {
@@ -74,8 +74,11 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use((request, response, next) => {
   const host = String(request.headers.host || '').split(':')[0]?.toLowerCase();
   const isForwardedTunnel = Boolean(request.headers['cf-connecting-ip'] || request.headers['x-forwarded-host']);
-  const isAgentPublicRoute = request.path === '/api/openapi.json' || (request.path.startsWith('/api/v1/') && !request.path.startsWith('/api/v1/key') && !request.path.startsWith('/api/v1/cloud-relay') && !request.path.startsWith('/api/v1/tunnel'));
-  if (!isAgentPublicRoute && !isForwardedTunnel && host && host !== '127.0.0.1' && host !== 'localhost') {
+  const isAgentPublicRoute =
+    isForwardedTunnel
+    && getAgentApiEnabled()
+    && (request.path === '/api/openapi.json' || (request.path.startsWith('/api/v1/') && !request.path.startsWith('/api/v1/key') && !request.path.startsWith('/api/v1/cloud-relay') && !request.path.startsWith('/api/v1/tunnel')));
+  if (!isAgentPublicRoute && host && host !== '127.0.0.1' && host !== 'localhost') {
     response.status(403).json({ error: 'دسترسی فقط از همین دستگاه مجاز است.' });
     return;
   }
@@ -451,6 +454,21 @@ app.get('/api/outreach/campaigns/:id', (request, response) => {
   if (!detail) return response.status(404).json({ error: 'کمپین یافت نشد.' });
   response.json(detail);
 });
+app.get('/api/outreach/blacklist', (_request, response) => response.json(listBlacklist()));
+app.post('/api/outreach/blacklist', async (request, response) => {
+  try {
+    const entry = addToBlacklist(String(request.body?.phone ?? ''), String(request.body?.reason ?? ''), String(request.body?.source ?? 'manual'));
+    await persistDatabase();
+    response.status(201).json(entry);
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : 'ثبت در لیست سیاه انجام نشد.' });
+  }
+});
+app.delete('/api/outreach/blacklist/:phone', async (request, response) => {
+  const removed = removeFromBlacklist(String(request.params.phone ?? ''));
+  if (removed) await persistDatabase();
+  response.status(removed ? 200 : 404).json({ ok: removed });
+});
 app.post('/api/outreach/campaigns', (request, response) => {
   try {
     const body = request.body ?? {};
@@ -464,14 +482,24 @@ app.post('/api/outreach/campaigns', (request, response) => {
       batchSize: body.batchSize,
       batchPauseMs: body.batchPauseMs,
       dailyLimit: body.dailyLimit,
+      firstMessageApproved: body.firstMessageApproved === true,
     });
     if (body.autoStart === true) {
       startOutreachCampaign(result.campaign.id);
     }
-    response.status(201).json(getOutreachCampaign(result.campaign.id));
+    response.status(201).json({ ...getOutreachCampaign(result.campaign.id), blacklistedCount: result.blacklistedCount });
   } catch (error) {
     response.status(400).json({ error: error instanceof Error ? error.message : 'ساخت کمپین انجام نشد.' });
   }
+});
+app.post('/api/outreach/campaigns/:id/approve', async (request, response) => {
+  const id = Number(request.params.id);
+  const existing = getOutreachCampaign(id);
+  if (!existing) return response.status(404).json({ error: 'کمپین یافت نشد.' });
+  const itemIds = Array.isArray(request.body?.itemIds) ? request.body.itemIds.map(Number).filter(Number.isFinite) : undefined;
+  const approvedCount = approveOutreachItems(id, itemIds);
+  await persistDatabase();
+  response.json({ ...getOutreachCampaign(id), approvedCount });
 });
 app.post('/api/outreach/campaigns/:id/start', (request, response) => {
   try {
@@ -719,8 +747,8 @@ app.post('/api/projects', async (request, response) => {
     const source = allowedSources.includes(body.source as SourceId) ? body.source as SourceId : 'auto';
     const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 12) : String(body.keywords ?? '').split(/[،,]/).map((item) => item.trim()).filter(Boolean).slice(0, 12);
     const config = getRateLimitConfig();
-    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 200, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
-    const delayMs = Math.max(1_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
+    const maxPages = Math.max(1, Math.min(isVercel ? 7 : 50, Number(body.maxPages ?? (isVercel ? 7 : config.maxPagesPerJob))));
+    const delayMs = Math.max(15_000, Math.min(60_000, Number(body.delayMs ?? config.crawlDelayMs)));
     const project = createProject({ name, targetUrl, source, city: String(body.city ?? '').trim().slice(0, 80), keywords, maxPages, delayMs });
     await persistDatabase();
     response.status(201).json(project);

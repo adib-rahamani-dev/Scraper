@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Sliders, Zap, Shield, Scale, Check, RefreshCw, AlertTriangle,
-  Clock, Layers, Lock, Cpu, Activity, RotateCcw, Sparkles, ChevronDown, Gauge,
+  Sliders, Shield, Scale, Check, RefreshCw, AlertTriangle,
+  Clock, Layers, Lock, Cpu, Activity, Sparkles, ChevronDown, Gauge,
 } from 'lucide-react';
 import type { RateLimitConfig, SourceQuotaStatus } from '../shared/types';
 import { browserCommand } from './browser-bridge';
@@ -17,71 +17,60 @@ const SOURCE_LABELS: Record<string, string> = {
   niyazban: 'نیازبان',
 };
 
+const PUBLIC_HTML_SOURCES = new Set(['iran-tejarat', 'niyazban']);
+
 const DEFAULT_CONFIG: RateLimitConfig = {
-  crawlDelayMs: 5_000,
-  crawlJitterMs: 1_500,
-  maxConcurrency: 2,
-  maxPagesPerJob: 40,
-  browserIntervalMs: 10_000,
-  hourlyBrowserLimit: 60,
-  maxBrowserAds: 30,
+  crawlDelayMs: 15_000,
+  crawlJitterMs: 2_000,
+  maxConcurrency: 1,
+  maxPagesPerJob: 30,
+  browserIntervalMs: 30_000,
+  hourlyBrowserLimit: 20,
+  maxBrowserAds: 20,
   adaptiveBackoff: true,
   maxLoginAttempts: 5,
   lockoutMinutes: 5,
   perSourceLimits: {},
 };
 
-const PRESETS: Record<'turbo' | 'fast' | 'balanced' | 'conservative', RateLimitConfig> = {
-  turbo: {
-    crawlDelayMs: 1_500,
-    crawlJitterMs: 500,
-    maxConcurrency: 5,
-    maxPagesPerJob: 80,
-    browserIntervalMs: 3_000,
-    hourlyBrowserLimit: 120,
-    maxBrowserAds: 50,
-    adaptiveBackoff: true,
-    maxLoginAttempts: 10,
-    lockoutMinutes: 2,
-    perSourceLimits: {},
-  },
-  fast: {
-    crawlDelayMs: 2_500,
-    crawlJitterMs: 1_000,
-    maxConcurrency: 4,
-    maxPagesPerJob: 60,
-    browserIntervalMs: 5_000,
-    hourlyBrowserLimit: 80,
-    maxBrowserAds: 40,
-    adaptiveBackoff: true,
-    maxLoginAttempts: 8,
-    lockoutMinutes: 3,
-    perSourceLimits: {},
-  },
-  balanced: {
-    crawlDelayMs: 5_000,
-    crawlJitterMs: 1_500,
+const PRESETS: Record<'standard' | 'conservative' | 'safe', RateLimitConfig> = {
+  standard: {
+    crawlDelayMs: 15_000,
+    crawlJitterMs: 2_000,
     maxConcurrency: 2,
     maxPagesPerJob: 40,
-    browserIntervalMs: 10_000,
-    hourlyBrowserLimit: 60,
-    maxBrowserAds: 30,
+    browserIntervalMs: 30_000,
+    hourlyBrowserLimit: 20,
+    maxBrowserAds: 20,
     adaptiveBackoff: true,
     maxLoginAttempts: 5,
     lockoutMinutes: 5,
     perSourceLimits: {},
   },
   conservative: {
-    crawlDelayMs: 15_000,
+    crawlDelayMs: 30_000,
     crawlJitterMs: 4_000,
     maxConcurrency: 1,
-    maxPagesPerJob: 20,
-    browserIntervalMs: 25_000,
-    hourlyBrowserLimit: 20,
+    maxPagesPerJob: 25,
+    browserIntervalMs: 45_000,
+    hourlyBrowserLimit: 15,
     maxBrowserAds: 15,
     adaptiveBackoff: true,
-    maxLoginAttempts: 3,
+    maxLoginAttempts: 5,
     lockoutMinutes: 10,
+    perSourceLimits: {},
+  },
+  safe: {
+    crawlDelayMs: 45_000,
+    crawlJitterMs: 6_000,
+    maxConcurrency: 1,
+    maxPagesPerJob: 15,
+    browserIntervalMs: 60_000,
+    hourlyBrowserLimit: 10,
+    maxBrowserAds: 10,
+    adaptiveBackoff: true,
+    maxLoginAttempts: 3,
+    lockoutMinutes: 15,
     perSourceLimits: {},
   },
 };
@@ -97,7 +86,6 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
   const [telemetry, setTelemetry] = useState<TelemetryState>({ extensionSources: [], extensionConnected: false });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
   const [perSourceOpen, setPerSourceOpen] = useState(false);
@@ -172,29 +160,14 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
       } catch { /* extension might not be open/connected */ }
       await loadTelemetry();
       setSuccess(syncedExt
-        ? 'تنظیمات ذخیره شد و همزمان در سرور، سرویس همراه و افزونه کروم اعمال گردید.'
-        : 'تنظیمات با موفقیت در دیتابیس محلی و پروسه‌های سرور اعمال شد.');
+        ? 'تنظیمات ایمن ذخیره شد و همزمان در سرور، سرویس همراه و افزونه کروم اعمال گردید.'
+        : 'تنظیمات ایمن با موفقیت در دیتابیس محلی و پروسه‌های سرور اعمال شد.');
       onSaved?.();
       scheduleClearSuccess(4500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطای نامشخص در ثبت تنظیمات');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const resetQuota = async (source?: string) => {
-    try {
-      setResetting(true);
-      setError('');
-      await browserCommand('reset-rate-limit', source ? { source } : {});
-      await loadTelemetry();
-      setSuccess(source ? `سهمیه و کول‌داون «${SOURCE_LABELS[source] || source}» بازنشانی شد.` : 'سهمیه و کول‌داون همه منابع مرورگر بازنشانی شد.');
-      scheduleClearSuccess(3500);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'افزونه متصل نیست یا بازنشانی انجام نشد.');
-    } finally {
-      setResetting(false);
     }
   };
 
@@ -219,14 +192,12 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
   };
 
   const currentPreset =
-    config.crawlDelayMs === 1_500 && config.browserIntervalMs === 3_000 && config.hourlyBrowserLimit === 120
-      ? 'turbo'
-      : config.crawlDelayMs === 2_500 && config.browserIntervalMs === 5_000 && config.hourlyBrowserLimit === 80
-      ? 'fast'
-      : config.crawlDelayMs === 15_000 && config.browserIntervalMs === 25_000 && config.hourlyBrowserLimit === 20
+    config.crawlDelayMs === 45_000 && config.browserIntervalMs === 60_000 && config.hourlyBrowserLimit === 10
+      ? 'safe'
+      : config.crawlDelayMs === 30_000 && config.browserIntervalMs === 45_000 && config.hourlyBrowserLimit === 15
       ? 'conservative'
-      : config.crawlDelayMs === 5_000 && config.browserIntervalMs === 10_000 && config.hourlyBrowserLimit === 60
-      ? 'balanced'
+      : config.crawlDelayMs === 15_000 && config.browserIntervalMs === 30_000 && config.hourlyBrowserLimit === 20
+      ? 'standard'
       : 'custom';
 
   return (
@@ -237,16 +208,15 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
             <Sliders size={22} />
           </div>
           <div>
-            <h3>مرکز کنترل ریت‌لیمیت و سهمیه‌ها (Rate Limit)</h3>
-            <p>مدیریت دقیق سرعت خزش وب، فاصلهٔ کلیک و استخراج در افزونه، سهمیه ساعتی هر سایت و بک‌آف هوشمند</p>
+            <h3>مرکز کنترل ریت‌لیمیت و سهمیه‌های ایمن</h3>
+            <p>سقف سخت‌گیرانه و محافظتی: حداقل ۳۰ ثانیه فاصله، حداکثر ۲۰ درخواست/ساعت و ۲۰ آگهی/صف برای منابع مرورگری</p>
           </div>
         </div>
         <div className="rate-limit-badge">
           <span className={`preset-pill ${currentPreset}`}>
-            {currentPreset === 'turbo' && <><Sparkles size={14} /> حالت توربو و سریع</>}
-            {currentPreset === 'fast' && <><Zap size={14} /> پرسرعت</>}
-            {currentPreset === 'balanced' && <><Scale size={14} /> استاندارد و متعادل</>}
-            {currentPreset === 'conservative' && <><Shield size={14} /> محتاطانه و ضدبلاک</>}
+            {currentPreset === 'standard' && <><Scale size={14} /> استاندارد (حداکثر مجاز)</>}
+            {currentPreset === 'conservative' && <><Shield size={14} /> محتاطانه</>}
+            {currentPreset === 'safe' && <><Lock size={14} /> فوق‌ایمن</>}
             {currentPreset === 'custom' && <><Sliders size={14} /> شخصی‌سازی‌شده</>}
           </span>
         </div>
@@ -277,16 +247,9 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
                 : 'پایش زنده موتور استخراج'}
             </small>
           </div>
-          {telemetry.extensionConnected && (
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={resetting}
-              onClick={() => void resetQuota()}
-            >
-              <RotateCcw size={14} /> بازنشانی سهمیه همه منابع
-            </button>
-          )}
+          <span className="status-pill completed" title="سقف‌های محافظتی قابل دورزدن نیستند">
+            <Lock size={13} /> سهمیه غیرقابل‌ریست
+          </span>
         </div>
 
         {telemetry.extensionConnected && telemetry.extensionSources.length > 0 ? (
@@ -305,14 +268,6 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
                   <div className="quota-bar"><i style={{ width: `${pct}%` }} /></div>
                   <div className="quota-chip-meta">
                     <span>{item.remaining.toLocaleString('fa-IR')} از {item.hourlyLimit.toLocaleString('fa-IR')} باقی‌مانده</span>
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={resetting || (item.usedInLastHour === 0 && waitSec === 0)}
-                      onClick={() => void resetQuota(item.source)}
-                    >
-                      ریست
-                    </button>
                   </div>
                 </div>
               );
@@ -326,42 +281,18 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
       </div>
 
       <div className="preset-selector">
-        <span className="preset-label">پروفایل‌های آماده:</span>
-        <div className="preset-buttons preset-buttons-4">
+        <span className="preset-label">پروفایل‌های ایمن و استاندارد:</span>
+        <div className="preset-buttons">
           <button
             type="button"
-            className={`preset-btn ${currentPreset === 'turbo' ? 'active' : ''}`}
-            onClick={() => applyPreset('turbo')}
-            disabled={saving}
-          >
-            <Sparkles size={16} />
-            <div>
-              <strong>توربو</strong>
-              <small>۳ ثانیه مرورگر • ۱۲۰ در ساعت</small>
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`preset-btn ${currentPreset === 'fast' ? 'active' : ''}`}
-            onClick={() => applyPreset('fast')}
-            disabled={saving}
-          >
-            <Zap size={16} />
-            <div>
-              <strong>پرسرعت</strong>
-              <small>۵ ثانیه مرورگر • ۸۰ در ساعت</small>
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`preset-btn ${currentPreset === 'balanced' ? 'active' : ''}`}
-            onClick={() => applyPreset('balanced')}
+            className={`preset-btn ${currentPreset === 'standard' ? 'active' : ''}`}
+            onClick={() => applyPreset('standard')}
             disabled={saving}
           >
             <Scale size={16} />
             <div>
-              <strong>متعادل (پیشنهادی)</strong>
-              <small>۱۰ ثانیه مرورگر • ۶۰ در ساعت</small>
+              <strong>استاندارد (پیشنهادی)</strong>
+              <small>۳۰ ثانیه مرورگر • ۲۰ در ساعت • خزش ۱۵ ثانیه</small>
             </div>
           </button>
           <button
@@ -372,8 +303,20 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           >
             <Shield size={16} />
             <div>
-              <strong>ضدبلاک و ایمن</strong>
-              <small>۲۵ ثانیه مرورگر • ۲۰ در ساعت</small>
+              <strong>محتاطانه</strong>
+              <small>۴۵ ثانیه مرورگر • ۱۵ در ساعت • خزش ۳۰ ثانیه</small>
+            </div>
+          </button>
+          <button
+            type="button"
+            className={`preset-btn ${currentPreset === 'safe' ? 'active' : ''}`}
+            onClick={() => applyPreset('safe')}
+            disabled={saving}
+          >
+            <Lock size={16} />
+            <div>
+              <strong>فوق‌ایمن و ضدبلاک</strong>
+              <small>۶۰ ثانیه مرورگر • ۱۰ در ساعت • خزش ۴۵ ثانیه</small>
             </div>
           </button>
         </div>
@@ -388,14 +331,14 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           <input
             type="range"
             aria-label="فاصله بین درخواست‌های مرورگر و افزونه"
-            min="2000"
+            min="30000"
             max="60000"
             step="1000"
-            value={config.browserIntervalMs}
+            value={Math.max(30000, Math.min(60000, config.browserIntervalMs))}
             onChange={(e) => setConfig({ ...config, browserIntervalMs: Number(e.target.value) })}
             className="rate-slider"
           />
-          <small>فاصله زمانی بین بازکردن آگهی‌ها یا ثبت خودکار مکان‌ها در دیوار، شیپور، گوگل‌مپ، نشان و بلد (۲ تا ۶۰ ثانیه)</small>
+          <small>قفل ایمنی برای دیوار، شیپور، گوگل‌مپ، نشان، بلد و کتاب اول (۳۰ تا ۶۰ ثانیه)</small>
         </div>
 
         <div className="rate-limit-field">
@@ -407,13 +350,13 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
             type="range"
             aria-label="سقف ساعتی درخواست برای هر سایت"
             min="5"
-            max="300"
-            step="5"
-            value={config.hourlyBrowserLimit}
+            max="20"
+            step="1"
+            value={Math.max(5, Math.min(20, config.hourlyBrowserLimit))}
             onChange={(e) => setConfig({ ...config, hourlyBrowserLimit: Number(e.target.value) })}
             className="rate-slider"
           />
-          <small>تعداد کل درخواست‌های مجاز در هر ساعت لغزان برای هر منبع در افزونه (۵ تا ۳۰۰)</small>
+          <small>تعداد کل درخواست‌های مجاز در هر ساعت لغزان برای هر منبع در افزونه (۵ تا ۲۰)</small>
         </div>
 
         <div className="rate-limit-field">
@@ -424,14 +367,14 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           <input
             type="range"
             aria-label="حداکثر آگهی یا مکان در هر صف"
-            min="5"
-            max="100"
-            step="5"
-            value={config.maxBrowserAds}
+            min="1"
+            max="20"
+            step="1"
+            value={Math.max(1, Math.min(20, config.maxBrowserAds))}
             onChange={(e) => setConfig({ ...config, maxBrowserAds: Number(e.target.value) })}
             className="rate-slider"
           />
-          <small>ظرفیت حداکثری هر صف جست‌وجو در دیوار، شیپور و همراه محلی (۵ تا ۱۰۰ آگهی)</small>
+          <small>ظرفیت حداکثری هر صف جست‌وجو در دیوار، شیپور و همراه محلی (۱ تا ۲۰ آگهی)</small>
         </div>
 
         <div className="rate-limit-field">
@@ -442,14 +385,14 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           <input
             type="range"
             aria-label="تاخیر پایه خزش صفحات عمومی وب"
-            min="1000"
-            max="30000"
-            step="500"
-            value={config.crawlDelayMs}
+            min="15000"
+            max="60000"
+            step="1000"
+            value={Math.max(15000, Math.min(60000, config.crawlDelayMs))}
             onChange={(e) => setConfig({ ...config, crawlDelayMs: Number(e.target.value) })}
             className="rate-slider"
           />
-          <small>فاصله زمانی پایه بین دانلود صفحات در خزش ایران‌تجارت، نیازبان و لینک‌های دلخواه (۱ تا ۳۰ ثانیه)</small>
+          <small>فاصله زمانی پایه بین دانلود صفحات در خزش ایران‌تجارت و نیازبان با رعایت robots.txt (۱۵ تا ۶۰ ثانیه)</small>
         </div>
 
         <div className="rate-limit-field">
@@ -477,23 +420,23 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
           </div>
           <div className="form-row" style={{ marginTop: '4px' }}>
             <div>
-              <label style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}>پروسه‌های موازی (۱ تا ۸)</label>
+              <label style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}>پروسه‌های موازی (۱ تا ۲)</label>
               <input
                 type="number"
                 min="1"
-                max="8"
-                value={config.maxConcurrency}
+                max="2"
+                value={Math.max(1, Math.min(2, config.maxConcurrency))}
                 onChange={(e) => setConfig({ ...config, maxConcurrency: Number(e.target.value) })}
                 style={{ width: '100%', height: '38px' }}
               />
             </div>
             <div>
-              <label style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}>سقف صفحه (۵ تا ۲۰۰)</label>
+              <label style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}>سقف صفحه (۵ تا ۵۰)</label>
               <input
                 type="number"
                 min="5"
-                max="200"
-                value={config.maxPagesPerJob}
+                max="50"
+                value={Math.max(5, Math.min(50, config.maxPagesPerJob))}
                 onChange={(e) => setConfig({ ...config, maxPagesPerJob: Number(e.target.value) })}
                 style={{ width: '100%', height: '38px' }}
               />
@@ -553,21 +496,24 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
       {/* Per-source rate limit overrides */}
       <details className="per-source-overrides" open={perSourceOpen} onToggle={(e) => setPerSourceOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary>
-          <span><Sliders size={15} /> تنظیم اختصاصی ریت‌لیمیت برای هر منبع (اختیاری)</span>
+          <span><Sliders size={15} /> تنظیم اختصاصی ریت‌لیمیت برای هر منبع (در چارچوب سقف ایمنی)</span>
           <ChevronDown size={16} />
         </summary>
         <div className="per-source-grid">
           {Object.entries(SOURCE_LABELS).map(([sourceId, label]) => {
             const ov = config.perSourceLimits?.[sourceId] ?? {};
+            const isPublicHtml = PUBLIC_HTML_SOURCES.has(sourceId);
+            const minSec = isPublicHtml ? 15 : 30;
+            const maxHr = 20;
             return (
               <div className="per-source-item" key={sourceId}>
-                <strong>{label}</strong>
+                <strong>{label} <small style={{ opacity: 0.7 }}>{isPublicHtml ? '(وب عمومی)' : '(مرورگر قفل‌شده)'}</small></strong>
                 <div className="per-source-inputs">
                   <label>
-                    <span>فاصله (ثانیه)</span>
+                    <span>فاصله ({minSec}–60 ث)</span>
                     <input
                       type="number"
-                      min="1"
+                      min={minSec}
                       max="60"
                       placeholder="پیش‌فرض"
                       value={ov.intervalMs !== undefined ? Math.round(ov.intervalMs / 1000) : ''}
@@ -575,22 +521,22 @@ export default function RateLimitControl({ onSaved, standalone = false }: { onSa
                     />
                   </label>
                   <label>
-                    <span>سقف ساعتی</span>
+                    <span>سقف ساعتی (تا {maxHr})</span>
                     <input
                       type="number"
                       min="5"
-                      max="500"
+                      max={maxHr}
                       placeholder="پیش‌فرض"
                       value={ov.hourlyLimit !== undefined ? ov.hourlyLimit : ''}
                       onChange={(e) => updatePerSource(sourceId, 'hourlyLimit', e.target.value)}
                     />
                   </label>
                   <label>
-                    <span>سقف صف</span>
+                    <span>سقف صف (تا ۲۰)</span>
                     <input
                       type="number"
-                      min="5"
-                      max="100"
+                      min="1"
+                      max="20"
                       placeholder="پیش‌فرض"
                       value={ov.maxAds !== undefined ? ov.maxAds : ''}
                       onChange={(e) => updatePerSource(sourceId, 'maxAds', e.target.value)}

@@ -102,12 +102,12 @@ $('enable-notifications').onclick = async () => {
 
 async function applySpeed(intervalSec, hourlyLimit, maxAds) {
   const payload = {
-    browserIntervalMs: Math.max(1000, Math.min(60000, Math.round(Number(intervalSec) * 1000) || 10000)),
-    hourlyBrowserLimit: Math.max(5, Math.min(500, Math.round(Number(hourlyLimit)) || 60)),
-    maxBrowserAds: Math.max(1, Math.min(100, Math.round(Number(maxAds)) || 30)),
+    browserIntervalMs: Math.max(30000, Math.min(60000, Math.round(Number(intervalSec) * 1000) || 30000)),
+    hourlyBrowserLimit: Math.max(5, Math.min(20, Math.round(Number(hourlyLimit)) || 20)),
+    maxBrowserAds: Math.max(1, Math.min(20, Math.round(Number(maxAds)) || 20)),
   };
   await send('configure-rate-limit', { rateLimit: payload });
-  notice(`سرعت روی ${Math.round(payload.browserIntervalMs / 1000)} ثانیه · سقف ${payload.hourlyBrowserLimit} در ساعت تنظیم شد.`);
+  notice(`سرعت ایمن روی ${Math.round(payload.browserIntervalMs / 1000)} ثانیه · سقف ${payload.hourlyBrowserLimit} در ساعت تنظیم شد.`);
 }
 
 const captureActiveBtn = $('capture-active');
@@ -184,21 +184,6 @@ if (speedForm) {
   };
 }
 
-const resetCooldownBtn = $('reset-cooldown');
-if (resetCooldownBtn) {
-  resetCooldownBtn.onclick = async () => {
-    resetCooldownBtn.disabled = true;
-    try {
-      await send('reset-rate-limit');
-      notice('✅ تایمر انتظار و سهمیهٔ ساعتی مرورگر ریست شد.');
-    } catch (error) {
-      notice(error.message);
-    } finally {
-      resetCooldownBtn.disabled = false;
-    }
-  };
-}
-
 if (typeof document.querySelectorAll === 'function') {
   for (const btn of document.querySelectorAll('.speed-preset')) {
     btn.addEventListener('click', async () => {
@@ -231,7 +216,7 @@ async function refresh() {
     ? 'متصل به پنل محلی و پل دسکتاپ'
     : 'اتصال تنظیم نشده؛ «تنظیم اتصال» را بزن.';
 
-  if (toggleAutoAd) toggleAutoAd.checked = state.autoCaptureContact !== false;
+  if (toggleAutoAd) toggleAutoAd.checked = state.autoCaptureContact === true;
   if (toggleAutoMap) toggleAutoMap.checked = state.autoSaveMap === true;
 
   const rateBadge = $('rate-badge');

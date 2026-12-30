@@ -4,6 +4,7 @@ import {
   MESSENGER_PLATFORMS,
   normalizeIranMobile,
   renderOutreachMessage,
+  type BlacklistEntry,
   type MessengerPlatform,
   type OutreachCampaign,
   type OutreachItem,
@@ -76,12 +77,31 @@ export function ensureOutreachSchema(): void {
       status TEXT NOT NULL DEFAULT 'pending',
       error_message TEXT NOT NULL DEFAULT '',
       sent_at TEXT,
+      created_at TEXT NOT NULL,
+      approved_by_human INTEGER NOT NULL DEFAULT 0,
+      approved_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS opt_out_blacklist (
+      phone TEXT PRIMARY KEY,
+      reason TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'manual',
       created_at TEXT NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_outreach_items_campaign ON outreach_items(campaign_id, status);
     CREATE INDEX IF NOT EXISTS idx_outreach_items_phone ON outreach_items(phone);
   `);
+
+  // Backward-compatible migration for existing outreach_items tables
+  const cols = db.prepare('PRAGMA table_info(outreach_items)').all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('approved_by_human')) {
+    db.exec('ALTER TABLE outreach_items ADD COLUMN approved_by_human INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('approved_at')) {
+    db.exec('ALTER TABLE outreach_items ADD COLUMN approved_at TEXT');
+  }
 
   const count = (db.prepare('SELECT COUNT(*) AS n FROM outreach_templates').get() as { n: number }).n;
   if (count === 0) {
@@ -179,7 +199,78 @@ function mapItem(r: Record<string, unknown>): OutreachItem {
     errorMessage: String(r.error_message ?? ''),
     sentAt: r.sent_at ? String(r.sent_at) : null,
     createdAt: String(r.created_at),
+    approvedByHuman: Boolean(Number(r.approved_by_human ?? 0)),
+    approvedAt: r.approved_at ? String(r.approved_at) : null,
   };
+}
+
+export function listBlacklist(): BlacklistEntry[] {
+  const rows = db.prepare('SELECT phone, reason, source, created_at FROM opt_out_blacklist ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    phone: String(r.phone),
+    reason: String(r.reason ?? ''),
+    source: String(r.source ?? 'manual'),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function isPhoneBlacklisted(phone: string): boolean {
+  const norm = normalizeIranMobile(phone);
+  if (!norm) return false;
+  const row = db.prepare('SELECT 1 AS hit FROM opt_out_blacklist WHERE phone = ?').get(norm) as { hit: number } | undefined;
+  return Boolean(row);
+}
+
+export function addToBlacklist(phone: string, reason = 'درخواست لغو اشتراک / لیست سیاه', source = 'manual'): BlacklistEntry {
+  const norm = normalizeIranMobile(phone);
+  if (!norm) throw new Error('شماره موبایل معتبر نیست (09...).');
+  const now = new Date().toISOString();
+  const safeReason = String(reason || 'درخواست لغو اشتراک / لیست سیاه').trim().slice(0, 240);
+  const safeSource = String(source || 'manual').trim().slice(0, 40);
+  db.prepare(
+    `INSERT INTO opt_out_blacklist (phone, reason, source, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(phone) DO UPDATE SET reason = excluded.reason, source = excluded.source`,
+  ).run(norm, safeReason, safeSource, now);
+  // Skip any currently pending items for this phone immediately
+  db.prepare(
+    `UPDATE outreach_items SET status = 'skipped', error_message = 'در لیست سیاه / لغو اشتراک'
+     WHERE phone = ? AND status = 'pending'`,
+  ).run(norm);
+  return { phone: norm, reason: safeReason, source: safeSource, createdAt: now };
+}
+
+export function removeFromBlacklist(phone: string): boolean {
+  const norm = normalizeIranMobile(phone);
+  if (!norm) return false;
+  const res = db.prepare('DELETE FROM opt_out_blacklist WHERE phone = ?').run(norm);
+  return Number(res.changes) > 0;
+}
+
+export function hasPriorSentMessage(phone: string): boolean {
+  const norm = normalizeIranMobile(phone);
+  if (!norm) return false;
+  const row = db.prepare("SELECT 1 AS hit FROM outreach_items WHERE phone = ? AND status = 'sent' LIMIT 1").get(norm) as { hit: number } | undefined;
+  return Boolean(row);
+}
+
+export function approveOutreachItems(campaignId: number, itemIds?: number[]): number {
+  const now = new Date().toISOString();
+  if (Array.isArray(itemIds) && itemIds.length > 0) {
+    const stmt = db.prepare(
+      'UPDATE outreach_items SET approved_by_human = 1, approved_at = ? WHERE campaign_id = ? AND id = ? AND status IN (\'pending\', \'failed\')',
+    );
+    let updated = 0;
+    for (const id of itemIds) {
+      const res = stmt.run(now, campaignId, Number(id));
+      updated += Number(res.changes);
+    }
+    return updated;
+  }
+  const res = db.prepare(
+    "UPDATE outreach_items SET approved_by_human = 1, approved_at = ? WHERE campaign_id = ? AND status IN ('pending', 'failed')",
+  ).run(now, campaignId);
+  return Number(res.changes);
 }
 
 export function listOutreachCampaigns(): OutreachCampaign[] {
@@ -206,7 +297,8 @@ export function createOutreachCampaign(params: {
   batchSize?: number;
   batchPauseMs?: number;
   dailyLimit?: number;
-}): { campaign: OutreachCampaign; items: OutreachItem[] } {
+  firstMessageApproved?: boolean;
+}): { campaign: OutreachCampaign; items: OutreachItem[]; blacklistedCount: number } {
   const platform = assertValidPlatform(params.platform);
   const name = params.name.trim() || `کمپین ${new Date().toLocaleDateString('fa-IR')}`;
   const templateBody = params.templateBody.trim();
@@ -226,29 +318,45 @@ export function createOutreachCampaign(params: {
     throw new Error('حداقل یک شماره موبایل معتبر (09...) برای ارسال پیام انتخاب کنید.');
   }
 
-  const minDelayMs = parseClampedInt(params.minDelayMs, 18_000, 5_000, 300_000);
-  const maxDelayMs = Math.max(minDelayMs, parseClampedInt(params.maxDelayMs, 35_000, 5_000, 360_000));
-  const batchSize = parseClampedInt(params.batchSize, 15, 3, 100);
-  const batchPauseMs = parseClampedInt(params.batchPauseMs, 90_000, 10_000, 900_000);
-  const dailyLimit = parseClampedInt(params.dailyLimit, 80, 1, 500);
+  // Enforce safe anti-spam floor/ceiling caps
+  const minDelayMs = parseClampedInt(params.minDelayMs, 18_000, 18_000, 300_000);
+  const maxDelayMs = Math.max(minDelayMs, parseClampedInt(params.maxDelayMs, 35_000, 18_000, 360_000));
+  const batchSize = parseClampedInt(params.batchSize, 15, 3, 50);
+  const batchPauseMs = parseClampedInt(params.batchPauseMs, 90_000, 30_000, 900_000);
+  const dailyLimit = parseClampedInt(params.dailyLimit, 80, 1, 80);
+  const approvedFlag = params.firstMessageApproved === true ? 1 : 0;
 
   const now = new Date().toISOString();
   let campaignId = 0;
+  let blacklistedCount = 0;
   db.exec('BEGIN IMMEDIATE');
   try {
     const info = db
       .prepare(
         `INSERT INTO outreach_campaigns
          (name, platform, template_body, status, total_count, min_delay_ms, max_delay_ms, batch_size, batch_pause_ms, daily_limit, last_message, created_at, updated_at)
-         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, 'آمادهٔ شروع ارسال', ?, ?)`,
+         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(name, platform, templateBody, validRecipients.length, minDelayMs, maxDelayMs, batchSize, batchPauseMs, dailyLimit, now, now);
+      .run(
+        name,
+        platform,
+        templateBody,
+        validRecipients.length,
+        minDelayMs,
+        maxDelayMs,
+        batchSize,
+        batchPauseMs,
+        dailyLimit,
+        approvedFlag ? 'آمادهٔ شروع ارسال (تأییدشده توسط کاربر)' : 'در انتظار تأیید انسانی پیام اول قبل از ارسال',
+        now,
+        now,
+      );
 
     campaignId = Number(info.lastInsertRowid);
     const insertItem = db.prepare(
       `INSERT INTO outreach_items
-       (campaign_id, lead_id, phone, title, city, category, source, rendered_text, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+       (campaign_id, lead_id, phone, title, city, category, source, rendered_text, status, error_message, approved_by_human, approved_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     for (const recipient of validRecipients) {
@@ -259,6 +367,8 @@ export function createOutreachCampaign(params: {
         phone: recipient.normalizedPhone,
         source: recipient.source,
       });
+      const blacklisted = isPhoneBlacklisted(recipient.normalizedPhone);
+      if (blacklisted) blacklistedCount++;
       insertItem.run(
         campaignId,
         recipient.leadId ?? null,
@@ -268,8 +378,15 @@ export function createOutreachCampaign(params: {
         (recipient.category || '').slice(0, 80),
         (recipient.source || '').slice(0, 60),
         rendered,
+        blacklisted ? 'skipped' : 'pending',
+        blacklisted ? 'در لیست سیاه / لغو اشتراک' : '',
+        approvedFlag,
+        approvedFlag ? now : null,
         now,
       );
+    }
+    if (blacklistedCount > 0) {
+      db.prepare('UPDATE outreach_campaigns SET skipped_count = ? WHERE id = ?').run(blacklistedCount, campaignId);
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -277,7 +394,7 @@ export function createOutreachCampaign(params: {
     throw error;
   }
 
-  return getOutreachCampaign(campaignId)!;
+  return { ...getOutreachCampaign(campaignId)!, blacklistedCount };
 }
 
 export function refreshCampaignCounters(campaignId: number): void {

@@ -13,14 +13,15 @@ const isolatedDir = vi.hoisted(() => {
   return dir;
 });
 
-import { clearAgentApiKey, installAgentApi, rotateAgentApiKey } from '../src/server/agent-api.js';
+import { clearAgentApiKey, installAgentApi, rotateAgentApiKey, setAgentApiEnabled } from '../src/server/agent-api.js';
 import { db } from '../src/server/db.js';
 import { ensureOutreachSchema } from '../src/server/outreach-db.js';
 
 describe('full-featured /api/v1 agent API and OpenAPI spec', () => {
-  it('serves OpenAPI 3.1 spec, enforces optional Bearer key, and supports leads + outreach CRUD', async () => {
+  it('serves OpenAPI 3.1 spec, stays disabled by default, always enforces Bearer key, and supports leads + outreach CRUD', async () => {
     ensureOutreachSchema();
     clearAgentApiKey();
+    setAgentApiEnabled(false);
 
     const app = express();
     app.use(express.json());
@@ -40,9 +41,14 @@ describe('full-featured /api/v1 agent API and OpenAPI spec', () => {
       expect(spec.paths['/leads']).toBeTruthy();
       expect(spec.paths['/outreach/send-one']).toBeTruthy();
 
-      // Open access locally when no key is set
-      const capsRes = await fetch(`${base}/api/v1/capabilities`);
-      expect(capsRes.status).toBe(200);
+      // Disabled by default -> 403
+      const disabledRes = await fetch(`${base}/api/v1/capabilities`);
+      expect(disabledRes.status).toBe(403);
+
+      // Enabled without a key -> 401 (never open access)
+      setAgentApiEnabled(true);
+      const noKeyRes = await fetch(`${base}/api/v1/capabilities`);
+      expect(noKeyRes.status).toBe(401);
 
       // Rotate key -> requires Bearer / x-api-key
       const { apiKey } = rotateAgentApiKey();
@@ -83,6 +89,7 @@ describe('full-featured /api/v1 agent API and OpenAPI spec', () => {
           templateBody: 'سلام {نام}',
           recipients: [{ phone: '09121112233', title: 'شرکت ایجنت ۱', city: 'تهران' }],
           autoStart: false,
+          firstMessageApproved: true,
         }),
       });
       expect(campRes.status).toBe(201);
@@ -90,6 +97,7 @@ describe('full-featured /api/v1 agent API and OpenAPI spec', () => {
       expect(campJson.campaign.totalCount).toBe(1);
     } finally {
       clearAgentApiKey();
+      setAgentApiEnabled(false);
       await new Promise<void>((r) => server.close(() => r()));
       db.close();
       rmSync(isolatedDir, { recursive: true, force: true });
