@@ -3,6 +3,7 @@ import express from 'express';
 import { formatHwidCode, issueLicenseToken, type LicensePlan } from '../shared/license.js';
 import { mountVercelCloudRelay } from './cloud-relay-routes.js';
 import { mountHwidResetRoutes } from './hwid-reset-routes.js';
+import { mountAdminOpsRoutes } from './ops-routes.js';
 import { renderAdminHtml } from './admin-html.js';
 import {
   ADMIN_SESSION_COOKIE,
@@ -268,6 +269,10 @@ export function createVercelAdminApp(): express.Express {
     requireAdmin,
     readLicenses: readLicensesBlob,
     writeLicenses: writeLicensesBlob,
+  });
+  mountAdminOpsRoutes(app, {
+    requireAdmin,
+    readLicenses: readLicensesBlob,
   });
 
   app.use('/api/admin', requireAdmin);
