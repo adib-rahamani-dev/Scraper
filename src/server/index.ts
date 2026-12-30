@@ -37,6 +37,7 @@ import { assertValidPlatform, addToBlacklist, approveOutreachItems, createOutrea
 import { activeOutreachCount, cancelOutreachCampaign, pauseOutreachCampaign, retryFailedOutreachItems, skipOutreachItem, startOutreachCampaign } from './outreach-worker.js';
 import { getAgentApiEnabled, installAgentApi } from './agent-api.js';
 import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel } from './cloud-relay.js';
+import { installTrustRoutes } from './trust-routes.js';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -111,7 +112,11 @@ app.use(cors({
     callback(null, allowed.has(origin) || origin.startsWith('chrome-extension://'));
   },
 }));
-app.use(express.json({ limit: '2mb' }));
+const defaultJsonParser = express.json({ limit: '2mb' });
+app.use((request, response, next) => {
+  if (request.path === '/api/trust/verify-backup-file') return next();
+  return defaultJsonParser(request, response, next);
+});
 let databaseQueue=Promise.resolve();
 app.use('/api',async(request,response,next)=>{
   if(!isVercel||request.path==='/health'||request.path==='/auth/login')return next();
@@ -311,6 +316,7 @@ app.use('/api', (request, response, next) => {
 });
 installAgentApi(app, isAuthenticated);
 installCloudRelayRoutes(app, port);
+installTrustRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });

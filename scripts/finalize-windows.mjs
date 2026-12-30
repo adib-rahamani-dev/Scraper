@@ -7,6 +7,10 @@ if(!release.startsWith(join(root,'artifacts/windows')+sep))throw Error('Expected
 const verification=readFileSync(join(release,'verification-final/self-test-result.txt'),'utf8');
 if(!verification.startsWith('PASS'))throw Error('Release has not passed verification.');
 const report=JSON.parse(readFileSync(join(release,'package-report.json'),'utf8'));
+const allowUnsignedDev=(process.argv.includes('--allow-unsigned-dev')||process.env.LEAD_RADAR_ALLOW_UNSIGNED_DEV==='1')&&process.env.LEAD_RADAR_RELEASE_BUILD!=='1';
+if(report.authenticodeSigned!==true&&!allowUnsignedDev){
+  throw Error('Release installer is NOT Authenticode-signed. Sign it on Windows before finalizing, or pass --allow-unsigned-dev ONLY for non-release local testing.');
+}
 const name=report.installer.split(/[\\/]/).at(-1);
 if(!/^LeadRadar-Setup-\d+\.\d+\.\d+-x64\.exe$/.test(name))throw Error('Invalid installer filename.');
 const installer=join(release,name);

@@ -4,6 +4,7 @@ import { join, resolve, relative, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { extensionFiles, packageExtension } from './package-extension.mjs';
 import { ensurePublisherLicenseKeys, encryptPayloadForRelease } from './license-cli.mjs';
+import { signWindowsExecutable } from './sign-windows-binaries.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Build on Windows x64.');
 const root = resolve(import.meta.dirname, '..');
@@ -174,6 +175,10 @@ for (const source of ['NativeHost', 'ExtractUpdate', 'FetchUpdate']) {
   );
 }
 
+const innerSignResults = ['LeadRadar.exe', 'NativeHost.exe', 'ExtractUpdate.exe', 'FetchUpdate.exe'].map((exe) =>
+  signWindowsExecutable(join(app, exe)),
+);
+
 // Compute integrity manifest for anti-tamper checks inside packaged runtime
 const integrityFiles = {};
 const walkIntegrity = (dir) => {
@@ -227,6 +232,9 @@ for (const rel of [
 ]) {
   copy(join(app, rel), join(stub, rel));
 }
+if (existsSync(join(app, 'server/src/shared/plans.js'))) {
+  copy(join(app, 'server/src/shared/plans.js'), join(stub, 'server/src/shared/plans.js'));
+}
 writeFileSync(join(stub, 'package.json'), JSON.stringify({ name: 'lead-radar-stub', version, type: 'module', private: true }));
 writeFileSync(join(stub, 'stub-manifest.json'), JSON.stringify({ stub: true, version, repository: trust.repository }, null, 2));
 
@@ -247,6 +255,12 @@ execFileSync(
   { stdio: 'inherit' },
 );
 
+const setupSignResult = signWindowsExecutable(setup);
+const stubSignResult = signWindowsExecutable(stubSetup);
+const authenticodeSigned =
+  innerSignResults.every((r) => r.signed) && setupSignResult.signed && stubSignResult.signed;
+const signingMode = setupSignResult.mode;
+
 const checksum = createHash('sha256').update(readFileSync(setup)).digest('hex');
 const stubChecksum = createHash('sha256').update(readFileSync(stubSetup)).digest('hex');
 writeFileSync(join(output, 'SHA256.txt'), `${checksum}  ${setup.split(/[\\/]/).at(-1)}\r\n${stubChecksum}  ${stubSetup.split(/[\\/]/).at(-1)}\r\n`);
@@ -262,6 +276,8 @@ writeFileSync(
       stubBytes: statSync(stubSetup).size,
       sha256: checksum,
       stubSha256: stubChecksum,
+      authenticodeSigned,
+      signingMode,
       appPath: app,
     },
     null,

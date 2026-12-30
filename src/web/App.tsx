@@ -24,12 +24,13 @@ import { registerApiHandlers } from './api-client';
 import { safeHttpUrl, safeTelHref } from './url-safety';
 import { useSmartPoll } from './useSmartPoll';
 import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './LicenseGateView';
+import TrustCenterView from './TrustCenterView';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'trust' | 'settings';
 class AuthRequiredError extends Error {}
 class LicenseRequiredError extends Error {
   license: LicenseSnapshot | null;
@@ -93,13 +94,14 @@ const navGroups: NavGroup[] = [
       { id: 'ratelimit', label: 'کنترل ریت‌لیمیت', icon: Sliders },
       { id: 'runs', label: 'تاریخچه اجرا', icon: Activity },
       { id: 'exports', label: 'خروجی و گزارش', icon: FileSpreadsheet },
+      { id: 'trust', label: 'حریم خصوصی و اعتماد', icon: ShieldCheck },
       { id: 'settings', label: 'تنظیمات', icon: Settings },
     ],
   },
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
-const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'settings']);
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'trust', 'settings']);
 function readInitialView(): View {
   try {
     const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
@@ -478,6 +480,7 @@ export default function App() {
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
             {view === 'exports' && <ExportsView leads={leads} projects={projects} />}
+            {view === 'trust' && <TrustCenterView onToast={(kind, text)=>setToast({kind, text})} />}
             {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
           </ErrorBoundary>}
         </section>
