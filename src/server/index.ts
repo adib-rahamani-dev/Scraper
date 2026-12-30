@@ -57,6 +57,7 @@ import { installTeamRoutes } from './team-routes.js';
 import { installCompetitorWatchRoutes } from './competitor-watch.js';
 import { installAiAssistRoutes } from './ai-assist.js';
 import { installAutomationRoutes } from './automation-rules.js';
+import { installIntegrationsRoutes } from './integrations-routes.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -349,6 +350,7 @@ installTeamRoutes(app);
 installCompetitorWatchRoutes(app);
 installAiAssistRoutes(app);
 installAutomationRoutes(app);
+installIntegrationsRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
