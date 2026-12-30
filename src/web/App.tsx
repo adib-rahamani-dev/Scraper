@@ -29,6 +29,7 @@ import TrialBanner from './TrialBanner';
 import SourceHealthBanner from './SourceHealthBanner';
 import SystemHealthView from './SystemHealthView';
 import GrowthStudioView from './GrowthStudioView';
+import ProTeamStudioView from './ProTeamStudioView';
 import { AgentApiCard, GooglePlacesKeyCard } from './SettingsViewCards';
 import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
 import GuidedSetupModal from './GuidedSetupModal';
@@ -39,7 +40,7 @@ import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } fr
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'growth' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'health' | 'trust' | 'help' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'growth' | 'proteam' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'health' | 'trust' | 'help' | 'settings';
 class AuthRequiredError extends Error {}
 class LicenseRequiredError extends Error {
   license: LicenseSnapshot | null;
@@ -94,6 +95,7 @@ const navGroups: NavGroup[] = [
     items: [
       { id: 'leads', label: 'بانک سرنخ‌ها', icon: Users },
       { id: 'growth', label: 'استودیو رشد و فروش', icon: Sparkles },
+      { id: 'proteam', label: 'استودیو پرو و تیمی', icon: Users },
       { id: 'captured', label: 'بانک آگهی‌ها', icon: Database },
       { id: 'outreach', label: 'پیام‌رسان و ارسال', icon: MessageCircle },
     ],
@@ -113,7 +115,7 @@ const navGroups: NavGroup[] = [
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
-const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'growth', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'health', 'trust', 'help', 'settings']);
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'growth', 'proteam', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'health', 'trust', 'help', 'settings']);
 function readInitialView(): View {
   try {
     const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
@@ -529,6 +531,7 @@ export default function App() {
             {view === 'projects' && <CampaignsView campaigns={campaigns} projects={projects} onNew={() => setTopicModalOpen(true)} onAdvanced={() => setModalOpen(true)} onRetry={retryCampaign} onRunProject={runProject} onResults={(campaign) => { setSelectedCampaignId(campaign.id); handleNavigate('leads'); }} />}
             {view === 'leads' && <LeadsView leads={filteredLeads} projects={projects} campaigns={campaigns} selectedCampaignId={selectedCampaignId} onCampaignChange={setSelectedCampaignId} onUpdate={updateLead} onChanged={()=>void loadAll(true)} onClearSearch={()=>setGlobalSearch('')} globalSearch={globalSearch} onToast={(kind, text) => setToast({ kind, text })} onSendToOutreach={sendLeadsToOutreach} />}
             {view === 'growth' && <GrowthStudioView onToast={(kind, text) => setToast({ kind, text })} />}
+            {view === 'proteam' && <ProTeamStudioView onToast={(kind, text) => setToast({ kind, text })} />}
             {view === 'captured' && <CloudCaptureView />}
             {view === 'outreach' && <OutreachView leads={leads} preselectedRecipients={preselectedOutreach} onClearPreselected={clearPreselectedOutreach} onToast={(kind, text)=>setToast({kind, text})} onLeadsUpdated={()=>void loadAll(true)}/>}
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
