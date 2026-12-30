@@ -1,0 +1,154 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - licenses/{lid}: Customer license metadata (lid, lidHash, customer, phone, note, plan, hwidCode, hwidHash, resellerCode, status, issuedAt, expiresAt, signedToken, updatedAt, createdByEmail)
+// - config/sales: Public sales/support metadata (brandName, telegramUrl, whatsappUrl, phone, supportNote, updatedAt, updatedByEmail)
+// - hwid_resets/{id}: HWID reset requests (customer, lid, oldHwidCode, newHwidCode, reason, status, createdAt, reviewedAt, reviewedByEmail)
+// - resellers/{code}: Reseller agent records (code, name, phone, commissionPercent, note, active, createdAt)
+// - audit_logs/{id}: Immutable admin audit entries (action, actorEmail, targetId, detail, at)
+//
+// Access Matrix:
+// - Backend Express API uses firebase-admin SDK (bypasses rules after verifying Firebase ID tokens + admin email).
+// - Direct client Firestore access: strictly locked to single verified admin email (adib49363@gmail.com, email_verified == true).
+// - audit_logs: admin can get/list/create only; update/delete always denied (immutable log).
+// - All other paths: default deny.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'adib49363@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 320
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$');
+    }
+
+    function isOptionalUrl(val) {
+      return val is string
+        && val.size() <= 2048
+        && (val == '' || val.matches('^https://.*') || val.matches('^http://.*'));
+    }
+
+    function isValidLicense(data) {
+      return hasRequiredFields(['lid', 'lidHash', 'customer', 'plan', 'hwidCode', 'hwidHash', 'status', 'issuedAt', 'updatedAt', 'createdByEmail'])
+        && hasOnlyAllowedFields(['lid', 'lidHash', 'customer', 'phone', 'note', 'plan', 'hwidCode', 'hwidHash', 'resellerCode', 'status', 'issuedAt', 'expiresAt', 'signedToken', 'updatedAt', 'createdByEmail'])
+        && data.lid is string && data.lid.size() >= 4 && data.lid.size() <= 64
+        && data.lidHash is string && data.lidHash.size() == 64 && data.lidHash.matches('^[a-fA-F0-9]+$')
+        && data.customer is string && data.customer.size() >= 1 && data.customer.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.plan is string && data.plan in ['trial', 'basic', 'pro', 'team']
+        && data.hwidCode is string && data.hwidCode.size() <= 80
+        && data.hwidHash is string && data.hwidHash.size() <= 64
+        && (!('resellerCode' in data) || (data.resellerCode is string && data.resellerCode.size() <= 40))
+        && data.status is string && data.status in ['active', 'revoked']
+        && data.issuedAt is string && data.issuedAt.size() >= 10 && data.issuedAt.size() <= 40
+        && (!('expiresAt' in data) || data.expiresAt == null || (data.expiresAt is string && data.expiresAt.size() <= 40))
+        && (!('signedToken' in data) || (data.signedToken is string && data.signedToken.size() <= 4096))
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40
+        && isValidEmail(data.createdByEmail);
+    }
+
+    function isValidSalesConfig(data) {
+      return hasRequiredFields(['brandName', 'updatedAt', 'updatedByEmail'])
+        && hasOnlyAllowedFields(['brandName', 'telegramUrl', 'whatsappUrl', 'phone', 'supportNote', 'updatedAt', 'updatedByEmail'])
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120
+        && (!('telegramUrl' in data) || isOptionalUrl(data.telegramUrl))
+        && (!('whatsappUrl' in data) || isOptionalUrl(data.whatsappUrl))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('supportNote' in data) || (data.supportNote is string && data.supportNote.size() <= 1000))
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40
+        && isValidEmail(data.updatedByEmail);
+    }
+
+    function isValidHwidReset(data) {
+      return hasRequiredFields(['customer', 'lid', 'newHwidCode', 'status', 'createdAt'])
+        && hasOnlyAllowedFields(['customer', 'lid', 'oldHwidCode', 'newHwidCode', 'reason', 'status', 'createdAt', 'reviewedAt', 'reviewedByEmail'])
+        && data.customer is string && data.customer.size() >= 1 && data.customer.size() <= 160
+        && data.lid is string && data.lid.size() >= 1 && data.lid.size() <= 64
+        && (!('oldHwidCode' in data) || (data.oldHwidCode is string && data.oldHwidCode.size() <= 80))
+        && data.newHwidCode is string && data.newHwidCode.size() >= 1 && data.newHwidCode.size() <= 80
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 1000))
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40
+        && (!('reviewedAt' in data) || data.reviewedAt == null || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+        && (!('reviewedByEmail' in data) || data.reviewedByEmail == null || isValidEmail(data.reviewedByEmail));
+    }
+
+    function isValidReseller(data) {
+      return hasRequiredFields(['code', 'name', 'commissionPercent', 'active', 'createdAt'])
+        && hasOnlyAllowedFields(['code', 'name', 'phone', 'commissionPercent', 'note', 'active', 'createdAt'])
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40;
+    }
+
+    function isValidAuditLog(data) {
+      return hasRequiredFields(['action', 'actorEmail', 'targetId', 'at'])
+        && hasOnlyAllowedFields(['action', 'actorEmail', 'targetId', 'detail', 'at'])
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && isValidEmail(data.actorEmail)
+        && data.targetId is string && data.targetId.size() <= 120
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 500))
+        && data.at is string && data.at.size() >= 10 && data.at.size() <= 40;
+    }
+
+    match /licenses/{lid} {
+      allow get, list, delete: if isAdmin();
+      allow create: if isAdmin() && isValidLicense(request.resource.data) && request.resource.data.lid == lid;
+      allow update: if isAdmin() && isValidLicense(request.resource.data) && areImmutableFieldsUnchanged(['lid', 'lidHash', 'issuedAt', 'createdByEmail']);
+    }
+
+    match /config/sales {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidSalesConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /hwid_resets/{id} {
+      allow get, list, delete: if isAdmin();
+      allow create: if isAdmin() && isValidHwidReset(request.resource.data) && request.resource.data.status == 'pending';
+      allow update: if isAdmin() && isValidHwidReset(request.resource.data) && areImmutableFieldsUnchanged(['customer', 'lid', 'oldHwidCode', 'newHwidCode', 'createdAt']);
+    }
+
+    match /resellers/{code} {
+      allow get, list, delete: if isAdmin();
+      allow create: if isAdmin() && isValidReseller(request.resource.data) && request.resource.data.code == code;
+      allow update: if isAdmin() && isValidReseller(request.resource.data) && areImmutableFieldsUnchanged(['code', 'createdAt']);
+    }
+
+    match /audit_logs/{id} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>پنل مدیریت رادار سرنخ | Google Cloud</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #101726;
+      --panel-2: #162036;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #818cf8;
+      --green: #34d399;
+      --red: #fb7185;
+      --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(99,102,241,0.18), transparent 70%), var(--bg);
+      color: var(--text);
+      font-family: 'Vazirmatn', system-ui, Tahoma, sans-serif;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 24px 18px 64px; }
+    header.top {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 13px;
+      background: linear-gradient(135deg, #818cf8, #4f46e5);
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #fff;
+      box-shadow: 0 8px 24px -6px rgba(99,102,241,0.55);
+    }
+    h1 { margin: 0; font-size: 20px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+      padding: 18px; margin-bottom: 16px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .tab {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      padding: 9px 14px; border-radius: 10px; font-family: inherit; font-size: 13px; cursor: pointer;
+    }
+    .tab.active { background: rgba(99,102,241,0.18); color: #fff; border-color: rgba(129,140,248,0.45); font-weight: 600; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+    .kpi span { display: block; font-size: 12px; color: var(--muted); }
+    .kpi strong { display: block; font-size: 26px; margin-top: 6px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .wide { grid-column: 1 / -1; }
+    label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+    input, select, textarea {
+      width: 100%; background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 11px; color: var(--text); font-family: inherit; font-size: 13px;
+    }
+    button, .btn {
+      border: 0; border-radius: 10px; padding: 9px 15px; font-family: inherit; font-size: 13px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;
+    }
+    .btn-primary { background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; }
+    .btn-google { background: #fff; color: #0f172a; padding: 11px 18px; width: 100%; font-size: 14px; }
+    .btn-ghost { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-danger { background: rgba(251,113,133,0.14); color: var(--red); border: 1px solid rgba(251,113,133,0.3); }
+    .btn-ok { background: rgba(52,211,153,0.14); color: var(--green); border: 1px solid rgba(52,211,153,0.3); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 10px 8px; text-align: right; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 500; font-size: 11.5px; white-space: nowrap; }
+    .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .pill.active, .pill.approved { background: rgba(52,211,153,0.16); color: var(--green); }
+    .pill.revoked, .pill.rejected { background: rgba(251,113,133,0.16); color: var(--red); }
+    .pill.pending { background: rgba(251,191,36,0.16); color: var(--amber); }
+    .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 18px; }
+    .login-box {
+      width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 18px; padding: 28px; display: grid; gap: 14px; text-align: center;
+    }
+    .note {
+      background: rgba(129,140,248,0.08); border: 1px solid rgba(129,140,248,0.28);
+      border-radius: 12px; padding: 11px 13px; font-size: 12px; color: #cbd5e1; line-height: 1.7;
+    }
+    .alert {
+      background: rgba(251,113,133,0.12); border: 1px solid rgba(251,113,133,0.35);
+      color: #fecdd3; border-radius: 10px; padding: 10px 12px; font-size: 12.5px;
+    }
+    .toast {
+      position: fixed; bottom: 20px; left: 20px; background: #1e293b; border: 1px solid var(--border);
+      padding: 10px 16px; border-radius: 12px; font-size: 13px; z-index: 50; box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    }
+    .row-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    code { direction: ltr; unicode-bidi: embed; font-size: 11.5px; background: rgba(0,0,0,0.28); padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      onAuthStateChanged,
+      signInWithPopup,
+      signOut,
+    } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+
+    // Normalize 127.0.0.1 to localhost for Firebase Auth compatibility
+    const standaloneUrl = new URL(window.location.href);
+    if (standaloneUrl.hostname === '127.0.0.1') {
+      standaloneUrl.hostname = 'localhost';
+      window.location.replace(standaloneUrl.toString());
+    }
+
+    const appEl = document.getElementById('app');
+    const state = {
+      loading: true,
+      user: null,
+      adminInfo: null,
+      tab: 'licenses',
+      error: '',
+      toast: '',
+      popupFallback: false,
+      overview: null,
+      licenses: [],
+      hwidResets: [],
+      resellers: [],
+      salesConfig: { brandName: '', telegramUrl: '', whatsappUrl: '', phone: '', supportNote: '' },
+      auditLog: [],
+      search: '',
+      planFilter: 'all',
+      bundleResult: null,
+    };
+
+    let firebaseAuth = null;
+    const googleProvider = new GoogleAuthProvider();
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function showToast(msg) {
+      state.toast = msg;
+      render();
+      setTimeout(() => {
+        if (state.toast === msg) { state.toast = ''; render(); }
+      }, 3500);
+    }
+
+    async function api(path, opts = {}) {
+      const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+      if (state.user) {
+        const idToken = await state.user.getIdToken();
+        headers.authorization = `Bearer ${idToken}`;
+      }
+      const res = await fetch(path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `خطا (${res.status})`);
+      return data;
+    }
+
+    async function loadAll() {
+      state.error = '';
+      try {
+        const me = await api('/api/admin/me');
+        state.adminInfo = me;
+        const [ov, lics, resets, resellers, sales, audit] = await Promise.all([
+          api('/api/admin/overview'),
+          api('/api/admin/licenses'),
+          api('/api/admin/hwid-resets'),
+          api('/api/admin/resellers'),
+          api('/api/admin/sales-config'),
+          api('/api/admin/audit-log'),
+        ]);
+        state.overview = ov;
+        state.licenses = lics.items || [];
+        state.hwidResets = resets.items || [];
+        state.resellers = resellers.items || [];
+        state.salesConfig = sales.config || state.salesConfig;
+        state.auditLog = audit.items || [];
+      } catch (e) {
+        state.adminInfo = null;
+        state.error = e.message;
+      }
+    }
+
+    async function doGoogleSignIn() {
+      state.error = '';
+      state.popupFallback = false;
+      render();
+      try {
+        await signInWithPopup(firebaseAuth, googleProvider);
+      } catch (e) {
+        const code = e?.code || '';
+        if (['auth/popup-blocked', 'auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/unauthorized-domain'].includes(code) || window.self !== window.top) {
+          state.popupFallback = true;
+        }
+        state.error = code === 'auth/unauthorized-domain'
+          ? 'دامنه هنوز در Firebase Auth فعال نشده؛ چند ثانیه دیگر صفحه را رفرش کنید.'
+          : (e.message || 'ورود با گوگل ناموفق بود.');
+        render();
+      }
+    }
+
+    async function doSignOut() {
+      await signOut(firebaseAuth);
+      state.adminInfo = null;
+      state.overview = null;
+      render();
+    }
+
+    function exportCsv() {
+      const cols = ['lid', 'customer', 'phone', 'plan', 'status', 'hwidCode', 'resellerCode', 'issuedAt', 'expiresAt', 'note'];
+      const rows = [cols.join(',')];
+      for (const item of state.licenses) {
+        rows.push(cols.map((k) => `"${String(item[k] ?? '').replace(/"/g, '""')}"`).join(','));
+      }
+      const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lead-radar-licenses-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      try { return new Date(iso).toLocaleDateString('fa-IR'); } catch { return iso; }
+    }
+
+    function renderLogin() {
+      const inIframe = window.self !== window.top;
+      return `
+        <div class="login-wrap">
+          <div class="login-box">
+            <div class="logo" style="margin:0 auto;">ر</div>
+            <h1>پنل مدیریت رادار سرنخ</h1>
+            <div class="sub">میزبانی‌شده روی Google Cloud Run + Firestore</div>
+            <div class="note">
+              دیگر نیازی به رمز عبور دستی نیست. فقط با <b>حساب گوگل مالک</b> وارد شوید.
+            </div>
+            ${state.error ? `<div class="alert" role="alert">${esc(state.error)}</div>` : ''}
+            <button id="btn-google" class="btn btn-google">ورود با حساب گوگل</button>
+            ${(state.popupFallback || inIframe) ? `
+              <a class="btn btn-ghost" href="${esc(standaloneUrl.toString())}" target="_blank" rel="noopener noreferrer">
+                Open in Browser to Sign In
+              </a>` : ''}
+            ${state.user ? `<button id="btn-signout-login" class="btn btn-ghost">خروج از حساب (${esc(state.user.email)})</button>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOverviewCards() {
+      const ov = state.overview || { total: 0, active: 0, revoked: 0, expiringSoon: 0, trialConversionPct: 0, pendingHwidResets: 0, byPlan: {} };
+      return `
+        <div class="kpis">
+          <div class="kpi"><span>کل لایسنس‌ها</span><strong>${ov.total}</strong></div>
+          <div class="kpi"><span>فعال</span><strong style="color:var(--green)">${ov.active}</strong></div>
+          <div class="kpi"><span>تریال / پولی</span><strong>${ov.byPlan?.trial || 0} / ${ov.paidCount || 0}</strong></div>
+          <div class="kpi"><span>نرخ تبدیل</span><strong>${ov.trialConversionPct}%</strong></div>
+          <div class="kpi"><span>رو به انقضا (۷ روز)</span><strong style="color:var(--amber)">${ov.expiringSoon}</strong></div>
+          <div class="kpi"><span>درخواست ریست HWID</span><strong style="color:var(--accent)">${ov.pendingHwidResets}</strong></div>
+        </div>
+      `;
+    }
+
+    function renderLicensesTab() {
+      const q = state.search.trim().toLowerCase();
+      const filtered = state.licenses.filter((x) => {
+        if (state.planFilter !== 'all' && x.plan !== state.planFilter) return false;
+        if (!q) return true;
+        return [x.lid, x.customer, x.phone, x.resellerCode, x.hwidCode, x.note].join(' ').toLowerCase().includes(q);
+      });
+      return `
+        <div class="card">
+          <h2>ثبت لایسنس جدید</h2>
+          ${state.adminInfo?.signingNote ? `<div class="note" style="margin-bottom:12px;">${esc(state.adminInfo.signingNote)}</div>` : ''}
+          <form id="form-license" class="form-grid">
+            <label>نام مشتری *<input name="customer" required maxlength="160" placeholder="مثلاً: املاک پارسیان" /></label>
+            <label>تلفن / راه ارتباط<input name="phone" maxlength="40" dir="ltr" placeholder="09..." /></label>
+            <label>پلن
+              <select name="plan">
+                <option value="trial">Trial (۷ روزه)</option>
+                <option value="basic" selected>Basic</option>
+                <option value="pro">Pro</option>
+                <option value="team">Team</option>
+              </select>
+            </label>
+            <label>مدت (روز)<input name="days" type="number" min="1" max="3650" placeholder="مثلاً 30 یا 365" /></label>
+            <label>کد HWID (اختیاری)<input name="hwidCode" dir="ltr" placeholder="LRHW-... (64 hex)" /></label>
+            <label>کد معرف / نماینده<input name="resellerCode" dir="ltr" maxlength="40" placeholder="مثلاً PARTNER1" /></label>
+            <label class="wide">توکن امضاشدهٔ آفلاین (اختیاری - خروجی npm run license:issue)<textarea name="signedToken" rows="2" dir="ltr"></textarea></label>
+            <label class="wide">یادداشت<input name="note" maxlength="1000" placeholder="جزئیات فروش یا مشتری" /></label>
+            <div class="wide"><button type="submit" class="btn btn-primary">ثبت لایسنس در Firestore</button></div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="toolbar">
+            <h2 style="margin:0;">فهرست لایسنس‌ها (${filtered.length})</h2>
+            <div class="row-actions">
+              <input id="search-lic" value="${esc(state.search)}" placeholder="جستجو..." style="width:200px;" />
+              <select id="filter-plan" style="width:130px;">
+                <option value="all" ${state.planFilter === 'all' ? 'selected' : ''}>همه پلن‌ها</option>
+                <option value="trial" ${state.planFilter === 'trial' ? 'selected' : ''}>Trial</option>
+                <option value="basic" ${state.planFilter === 'basic' ? 'selected' : ''}>Basic</option>
+                <option value="pro" ${state.planFilter === 'pro' ? 'selected' : ''}>Pro</option>
+                <option value="team" ${state.planFilter === 'team' ? 'selected' : ''}>Team</option>
+              </select>
+              <button id="btn-export-csv" class="btn btn-ghost">خروجی CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>شناسه</th><th>مشتری</th><th>پلن</th><th>وضعیت</th><th>انقضا</th><th>معرف</th><th>عملیات</th></tr></thead>
+              <tbody>
+                ${filtered.length ? filtered.map((x) => `
+                  <tr>
+                    <td><code>${esc(x.lid)}</code></td>
+                    <td><b>${esc(x.customer)}</b><div class="sub">${esc(x.phone || '')}</div></td>
+                    <td>${esc(x.plan)}</td>
+                    <td><span class="pill ${esc(x.status)}">${x.status === 'active' ? 'فعال' : 'باطل'}</span></td>
+                    <td>${fmtDate(x.expiresAt)}</td>
+                    <td>${esc(x.resellerCode || '—')}</td>
+                    <td>
+                      ${x.status === 'active'
+                        ? `<button class="btn btn-danger" data-toggle="${esc(x.lid)}" data-next="revoked">ابطال</button>`
+                        : `<button class="btn btn-ok" data-toggle="${esc(x.lid)}" data-next="active">بازیابی</button>`}
+                    </td>
+                  </tr>
+                `).join('') : `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px;">هنوز لایسنسی ثبت نشده است.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHwidTab() {
+      return `
+        <div class="card">
+          <h2>درخواست‌های ریست HWID</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>مشتری</th><th>لایسنس</th><th>HWID جدید</th><th>دلیل</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+              <tbody>
+                ${state.hwidResets.length ? state.hwidResets.map((r) => `
+                  <tr>
+                    <td>${esc(r.customer)}</td>
+                    <td><code>${esc(r.lid)}</code></td>
+                    <td><code>${esc(r.newHwidCode)}</code></td>
+                    <td>${esc(r.reason || '—')}</td>
+                    <td><span class="pill ${esc(r.status)}">${esc(r.status)}</span></td>
+                    <td class="row-actions">
+                      ${r.status === 'pending' ? `
+                        <button class="btn btn-ok" data-hwid="${esc(r.id)}" data-decision="approved">تایید</button>
+                        <button class="btn btn-danger" data-hwid="${esc(r.id)}" data-decision="rejected">رد</button>
+                      ` : fmtDate(r.reviewedAt)}
+                    </td>
+                  </tr>
+                `).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">درخواست در انتظاری وجود ندارد.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderResellersTab() {
+      return `
+        <div class="card">
+          <h2>ثبت نماینده / کد معرف</h2>
+          <form id="form-reseller" class="form-grid">
+            <label>کد معرف (انگلیسی) *<input name="code" required dir="ltr" maxlength="40" placeholder="TEHRAN1" /></label>
+            <label>نام نماینده *<input name="name" required maxlength="120" /></label>
+            <label>درصد کمیسیون<input name="commissionPercent" type="number" min="0" max="100" value="15" /></label>
+            <label>تلفن<input name="phone" dir="ltr" maxlength="40" /></label>
+            <label class="wide">یادداشت<input name="note" maxlength="500" /></label>
+            <div class="wide"><button type="submit" class="btn btn-primary">ذخیرهٔ معرف</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>کد</th><th>نام</th><th>کمیسیون</th><th>تلفن</th><th>ثبت</th></tr></thead>
+              <tbody>
+                ${state.resellers.length ? state.resellers.map((r) => `
+                  <tr>
+                    <td><code>${esc(r.code)}</code></td><td>${esc(r.name)}</td><td>${esc(r.commissionPercent)}%</td><td>${esc(r.phone || '—')}</td><td>${fmtDate(r.createdAt)}</td>
+                  </tr>
+                `).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:24px;">هنوز معرف یا نماینده‌ای ثبت نشده است.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSalesTab() {
+      const c = state.salesConfig || {};
+      return `
+        <div class="card">
+          <h2>تنظیمات کانال فروش و پشتیبانی</h2>
+          <div class="sub" style="margin-bottom:12px;">این اطلاعات از مسیر عمومی <code>/api/public/sales-config</code> برای دکمهٔ خرید در پنل مشتری خوانده می‌شود.</div>
+          <form id="form-sales" class="form-grid">
+            <label>نام برند<input name="brandName" value="${esc(c.brandName || '')}" maxlength="120" /></label>
+            <label>شماره پشتیبانی<input name="phone" dir="ltr" value="${esc(c.phone || '')}" maxlength="40" /></label>
+            <label>لینک تلگرام<input name="telegramUrl" dir="ltr" value="${esc(c.telegramUrl || '')}" placeholder="https://t.me/..." /></label>
+            <label>لینک واتساپ<input name="whatsappUrl" dir="ltr" value="${esc(c.whatsappUrl || '')}" placeholder="https://wa.me/..." /></label>
+            <label class="wide">یادداشت پشتیبانی<textarea name="supportNote" rows="2" maxlength="1000">${esc(c.supportNote || '')}</textarea></label>
+            <div class="wide"><button type="submit" class="btn btn-primary">ذخیرهٔ تنظیمات</button></div>
+          </form>
+        </div>
+      `;
+    }
+
+    function renderSupportTab() {
+      return `
+        <div class="card">
+          <h2>تحلیلگر بستهٔ تشخیصی مشتری (سمت مرورگر)</h2>
+          <div class="sub" style="margin-bottom:10px;">فایل JSON بدون شماره تلفن که مشتری ارسال کرده را اینجا بچسبانید تا سریع وضعیت سلامت را ببینید.</div>
+          <textarea id="bundle-input" rows="6" dir="ltr" placeholder='{"version":"4.0.0","sources":{...}}'></textarea>
+          <div style="margin-top:10px;"><button id="btn-analyze-bundle" class="btn btn-primary">تحلیل بسته</button></div>
+          ${state.bundleResult ? `<pre dir="ltr" style="margin-top:12px;background:rgba(0,0,0,0.35);padding:12px;border-radius:10px;overflow:auto;font-size:12px;">${esc(JSON.stringify(state.bundleResult, null, 2))}</pre>` : ''}
+        </div>
+      `;
+    }
+
+    function renderAuditTab() {
+      return `
+        <div class="card">
+          <h2>گزارش ممیزی (Audit Log - غیرقابل تغییر)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>زمان</th><th>عملیات</th><th>انجام‌دهنده</th><th>هدف</th><th>جزئیات</th></tr></thead>
+              <tbody>
+                ${state.auditLog.length ? state.auditLog.map((a) => `
+                  <tr>
+                    <td>${fmtDate(a.at)}</td><td><code>${esc(a.action)}</code></td><td>${esc(a.actorEmail)}</td><td><code>${esc(a.targetId)}</code></td><td>${esc(a.detail || '')}</td>
+                  </tr>
+                `).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:24px;">هنوز رویدادی ثبت نشده است.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      if (state.loading) {
+        appEl.innerHTML = `<div class="login-wrap"><div class="sub">در حال بارگذاری...</div></div>`;
+        return;
+      }
+      if (!state.user || !state.adminInfo) {
+        appEl.innerHTML = renderLogin();
+        document.getElementById('btn-google')?.addEventListener('click', doGoogleSignIn);
+        document.getElementById('btn-signout-login')?.addEventListener('click', doSignOut);
+        return;
+      }
+      const tabs = [
+        ['licenses', 'لایسنس‌ها و مشتریان'],
+        ['hwid', 'ریست HWID'],
+        ['resellers', 'معرف‌ها و نمایندگان'],
+        ['sales', 'کانال فروش'],
+        ['support', 'پشتیبانی و تشخیص'],
+        ['audit', 'گزارش ممیزی'],
+      ];
+      let body = '';
+      if (state.tab === 'licenses') body = renderLicensesTab();
+      else if (state.tab === 'hwid') body = renderHwidTab();
+      else if (state.tab === 'resellers') body = renderResellersTab();
+      else if (state.tab === 'sales') body = renderSalesTab();
+      else if (state.tab === 'support') body = renderSupportTab();
+      else if (state.tab === 'audit') body = renderAuditTab();
+
+      appEl.innerHTML = `
+        <div class="wrap">
+          <header class="top">
+            <div class="brand">
+              <div class="logo">ر</div>
+              <div>
+                <h1>پنل مدیریت رادار سرنخ</h1>
+                <div class="sub">Google Cloud Run • پروژه <code>${esc(state.adminInfo.projectId)}</code> • دیتابیس <code>${esc(state.adminInfo.databaseId)}</code></div>
+              </div>
+            </div>
+            <div class="row-actions">
+              <span class="sub">${esc(state.adminInfo.user.email)}</span>
+              <button id="btn-refresh" class="btn btn-ghost">بروزرسانی</button>
+              <button id="btn-signout" class="btn btn-danger">خروج</button>
+            </div>
+          </header>
+          ${state.error ? `<div class="alert" role="alert" style="margin-bottom:14px;">${esc(state.error)}</div>` : ''}
+          ${renderOverviewCards()}
+          <div class="tabs">
+            ${tabs.map(([id, label]) => `<button class="tab ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`).join('')}
+          </div>
+          ${body}
+        </div>
+        ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ''}
+      `;
+
+      document.getElementById('btn-signout')?.addEventListener('click', doSignOut);
+      document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAll(); showToast('اطلاعات بروزرسانی شد.'); });
+      document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { state.tab = b.dataset.tab; render(); }));
+      document.getElementById('btn-export-csv')?.addEventListener('click', exportCsv);
+      document.getElementById('search-lic')?.addEventListener('input', (e) => { state.search = e.target.value; render(); document.getElementById('search-lic')?.focus(); });
+      document.getElementById('filter-plan')?.addEventListener('change', (e) => { state.planFilter = e.target.value; render(); });
+
+      document.getElementById('form-license')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        try {
+          await api('/api/admin/licenses', { method: 'POST', body: JSON.stringify(fd) });
+          await loadAll();
+          showToast('لایسنس با موفقیت ثبت شد.');
+        } catch (err) { state.error = err.message; render(); }
+      });
+
+      document.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/licenses/${encodeURIComponent(b.dataset.toggle)}/status`, {
+            method: 'POST',
+            body: JSON.stringify({ status: b.dataset.next }),
+          });
+          await loadAll();
+          showToast(b.dataset.next === 'revoked' ? 'لایسنس باطل شد.' : 'لایسنس بازیابی شد.');
+        } catch (err) { state.error = err.message; render(); }
+      }));
+
+      document.querySelectorAll('[data-hwid]').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/hwid-resets/${encodeURIComponent(b.dataset.hwid)}/decide`, {
+            method: 'POST',
+            body: JSON.stringify({ decision: b.dataset.decision }),
+          });
+          await loadAll();
+          showToast('تصمیم ثبت شد.');
+        } catch (err) { state.error = err.message; render(); }
+      }));
+
+      document.getElementById('form-reseller')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        try {
+          await api('/api/admin/resellers', { method: 'POST', body: JSON.stringify(fd) });
+          await loadAll();
+          showToast('کد معرف ذخیره شد.');
+        } catch (err) { state.error = err.message; render(); }
+      });
+
+      document.getElementById('form-sales')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        try {
+          await api('/api/admin/sales-config', { method: 'PUT', body: JSON.stringify(fd) });
+          await loadAll();
+          showToast('تنظیمات فروش ذخیره شد.');
+        } catch (err) { state.error = err.message; render(); }
+      });
+
+      document.getElementById('btn-analyze-bundle')?.addEventListener('click', () => {
+        try {
+          const parsed = JSON.parse(document.getElementById('bundle-input').value || '{}');
+          const brokenSources = Object.entries(parsed.sources || {})
+            .filter(([, v]) => v && (v.healthy === false || v.status === 'broken'))
+            .map(([k]) => k);
+          state.bundleResult = {
+            version: parsed.version || 'نامشخص',
+            keys: Object.keys(parsed),
+            brokenSources,
+            phoneLeakCheck: /09\d{9}/.test(JSON.stringify(parsed)) ? 'هشدار: الگوی شماره موبایل دیده شد' : 'پاک (بدون شماره موبایل)',
+          };
+          render();
+        } catch {
+          state.error = 'متن واردشده JSON معتبر نیست.';
+          render();
+        }
+      });
+    }
+
+    async function boot() {
+      try {
+        const cfg = await fetch('/firebase-config.json', { cache: 'no-store' }).then((r) => r.json());
+        const app = initializeApp(cfg);
+        firebaseAuth = getAuth(app);
+        onAuthStateChanged(firebaseAuth, async (user) => {
+          state.user = user;
+          state.loading = false;
+          if (user) await loadAll();
+          else state.adminInfo = null;
+          render();
+        });
+      } catch (e) {
+        state.loading = false;
+        state.error = 'خطا در راه‌اندازی Firebase Auth: ' + e.message;
+        render();
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

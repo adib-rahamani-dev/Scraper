@@ -1,0 +1,79 @@
+{
+  "projectId": "funky-hill-3tpdm",
+  "firestoreDatabaseId": "lead-radar-admin-db",
+  "entities": {
+    "License": {
+      "collection": "licenses",
+      "description": "Customer license records managed by the verified admin account.",
+      "fields": {
+        "lid": "string (required, immutable, 4..64 chars)",
+        "lidHash": "string (required, immutable, sha256 hex 64 chars)",
+        "customer": "string (required, 1..160 chars)",
+        "phone": "string (optional, 0..40 chars)",
+        "note": "string (optional, 0..1000 chars)",
+        "plan": "string (required, enum: trial|basic|pro|team)",
+        "hwidCode": "string (required, 0..80 chars)",
+        "hwidHash": "string (required, 0..64 chars)",
+        "resellerCode": "string (optional, 0..40 chars)",
+        "status": "string (required, enum: active|revoked)",
+        "issuedAt": "string (required, ISO timestamp, 10..40 chars)",
+        "expiresAt": "string|null (optional, ISO timestamp or null)",
+        "signedToken": "string (optional, 0..4096 chars)",
+        "updatedAt": "string (required, ISO timestamp, 10..40 chars)",
+        "createdByEmail": "string (required, immutable, valid email)"
+      }
+    },
+    "SalesConfig": {
+      "collection": "config/sales",
+      "description": "Public sales and support contact metadata displayed in upgrade prompts.",
+      "fields": {
+        "brandName": "string (required, 1..120 chars)",
+        "telegramUrl": "string (optional, valid http/https URL or empty)",
+        "whatsappUrl": "string (optional, valid http/https URL or empty)",
+        "phone": "string (optional, 0..40 chars)",
+        "supportNote": "string (optional, 0..1000 chars)",
+        "updatedAt": "string (required, ISO timestamp)",
+        "updatedByEmail": "string (required, valid email)"
+      }
+    },
+    "HwidResetRequest": {
+      "collection": "hwid_resets",
+      "description": "Admin-reviewed hardware ID reset requests.",
+      "fields": {
+        "customer": "string (required, 1..160 chars)",
+        "lid": "string (required, 1..64 chars)",
+        "oldHwidCode": "string (optional, 0..80 chars)",
+        "newHwidCode": "string (required, 1..80 chars)",
+        "reason": "string (optional, 0..1000 chars)",
+        "status": "string (required, enum: pending|approved|rejected)",
+        "createdAt": "string (required, ISO timestamp)",
+        "reviewedAt": "string|null (optional)",
+        "reviewedByEmail": "string|null (optional)"
+      }
+    },
+    "Reseller": {
+      "collection": "resellers",
+      "description": "Reseller and sales agent codes with commission metadata.",
+      "fields": {
+        "code": "string (required, immutable, 2..40 chars)",
+        "name": "string (required, 1..120 chars)",
+        "phone": "string (optional, 0..40 chars)",
+        "commissionPercent": "number (required, 0..100)",
+        "note": "string (optional, 0..500 chars)",
+        "active": "bool (required)",
+        "createdAt": "string (required, ISO timestamp)"
+      }
+    },
+    "AuditLog": {
+      "collection": "audit_logs",
+      "description": "Immutable admin action audit trail.",
+      "fields": {
+        "action": "string (required, 1..60 chars)",
+        "actorEmail": "string (required, valid email)",
+        "targetId": "string (required, 0..120 chars)",
+        "detail": "string (optional, 0..500 chars)",
+        "at": "string (required, ISO timestamp)"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+.git/
+.env*
+.cache/
+*.log
+*.map
+*.tsbuildinfo
+coverage/
+tests/
