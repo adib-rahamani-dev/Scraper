@@ -54,6 +54,7 @@ import { installTargetingRoutes } from './targeting-routes.js';
 import { installEnrichmentRoutes } from './enrichment.js';
 import { installImportExportProRoutes } from './import-export-pro.js';
 import { installTeamRoutes } from './team-routes.js';
+import { installCompetitorWatchRoutes } from './competitor-watch.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -343,6 +344,7 @@ installTargetingRoutes(app);
 installEnrichmentRoutes(app);
 installImportExportProRoutes(app);
 installTeamRoutes(app);
+installCompetitorWatchRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
