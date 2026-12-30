@@ -17,11 +17,18 @@
     const chosen=globalThis.LeadRadarLocationContext;
     return { topic: clean(u.searchParams.get('q'),80), city: chosen?.url===u.href?clean(chosen.city,100):cities[slug] || clean(slug,80), region:chosen?.url===u.href?clean(chosen.region,80):'', searchUrl:u.href };
   }
+  const SELECTOR_VERSION = '2026.12.v1';
   function search(limit = 100) {
     if (!source() || !location.pathname.startsWith('/s/')) throw new Error('صفحهٔ نتایج جست‌وجو را باز کن.');
     const items=[]; const seen=new Set(); const max=Math.max(1,Math.min(100,Number(limit)||100));
     const ctx=context();
-    for (const anchor of document.querySelectorAll('a[href*="/v/"]')) {
+    let anchors = [...document.querySelectorAll('a[href*="/v/"]')];
+    let selectorTier = anchors.length ? 'primary' : 'none';
+    if (!anchors.length) {
+      anchors = [...document.querySelectorAll('article a[href*="/v/"], [data-testid*="post-card"] a, [data-testid*="ad-card"] a')];
+      if (anchors.length) selectorTier = 'fallback';
+    }
+    for (const anchor of anchors) {
       if (!visible(anchor) || anchor.closest('[aria-label*="ویترین"],[data-testid*="featured"]')) continue;
       const link=url(anchor.href); if (!link || seen.has(link)) continue;
       const card=anchor.closest('article,li,[data-testid*="ad"],[class*="card"],[class*="Card"]') || anchor;
@@ -36,7 +43,7 @@
       if(items.length >= max) break;
     }
     if(!items.length) throw new Error('کارت آگهی بارگذاری نشده است. پس از نمایش نتایج دوباره تلاش کن.');
-    return {source:source(),context:ctx,items};
+    return {source:source(),context:ctx,items,selectorVersion:SELECTOR_VERSION,selectorTier};
   }
   function blocked(extraScope) {
     if ([...document.querySelectorAll('iframe[src*="captcha"],iframe[src*="challenge"],.g-recaptcha,.h-captcha,[data-captcha]')].some(visible)) return true;
@@ -235,7 +242,7 @@
     const domImages=[...document.querySelectorAll(s==='divar'?'img.kt-image-block__image,img[class*="post-image"],img[class*="carousel"]':'img[alt^="slider-img"],[class*="gallery"] img,[class*="swiper"] img,main article img[src*="sheypoor"]')].filter(visible).map(e=>e.currentSrc || e.src);
     const images=[...new Set([...domImages,...ld.images].filter(v=>/^https:\/\//.test(v)&&!v.includes('mapimage.divarcdn.com')))].slice(0,30);
     const category=(s==='divar' ? breadcrumbs.slice(0,3).join(' / ') : breadcrumbs.slice(2,4).join(' / ')) || ld.category;
-    return {source:s,url:link,title,topic:clean(extra.topic,80),city:city||clean(extra.city,80),region:region||clean(extra.region,80),price:clean(redact(price),200),description,category,attributes:attributes.slice(0,60),images,published_at:locationText,searchUrl:extra.searchUrl||'',captured_at:new Date().toISOString()};
+    return {source:s,url:link,title,topic:clean(extra.topic,80),city:city||clean(extra.city,80),region:region||clean(extra.region,80),price:clean(redact(price),200),description,category,attributes:attributes.slice(0,60),images,published_at:locationText,searchUrl:extra.searchUrl||'',captured_at:new Date().toISOString(),selectorVersion:SELECTOR_VERSION};
   }
   async function ready(kind='detail', timeout=15000) {
     const start=Date.now(); let previous=''; let stableSince=Date.now();let lastError='';

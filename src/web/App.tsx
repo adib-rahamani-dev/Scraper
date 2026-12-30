@@ -26,6 +26,7 @@ import { useSmartPoll } from './useSmartPoll';
 import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './LicenseGateView';
 import TrustCenterView from './TrustCenterView';
 import TrialBanner from './TrialBanner';
+import SourceHealthBanner from './SourceHealthBanner';
 import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
 import GuidedSetupModal from './GuidedSetupModal';
 import OnboardingWizard from './OnboardingWizard';
@@ -502,6 +503,7 @@ export default function App() {
         <section className="workspace">
           <ExtensionSetup onOpenGuided={() => setGuidedSetupOpen(true)} />
           <TrialBanner license={licenseInfo} onUpgrade={(reason) => openUpgrade({ reason, intent: licenseInfo?.normalizedPlan === 'trial' ? 'upgrade' : 'renew' })} />
+          <SourceHealthBanner onToast={(kind, text) => setToast({ kind, text })} />
           {leads.some((l) => l.isDemo) && (
             <div className="trial-countdown-banner" role="status" aria-label="وضعیت حالت دمو">
               <div className="trial-countdown-info">

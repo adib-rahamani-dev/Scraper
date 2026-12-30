@@ -31,6 +31,10 @@ export function extractPhones(text: string): string[] {
   return [...new Set(matches.map(normalizeIranianPhone).filter((phone): phone is string => Boolean(phone)))];
 }
 
+import { SELECTOR_REGISTRY_VERSION, SOURCE_SELECTOR_REGISTRY, type SelectorTier } from '../shared/selector-registry.js';
+
+export { SELECTOR_REGISTRY_VERSION };
+
 export type PageData = {
   title: string;
   description: string;
@@ -41,6 +45,8 @@ export type PageData = {
   isBusiness: boolean;
   email?: string;
   socialLinks?: string[];
+  selectorVersion?: string;
+  selectorTier?: SelectorTier;
   leadCandidates: Array<{
     title: string;
     description: string;
@@ -147,9 +153,23 @@ export function extractPage(html: string, pageUrl: URL): PageData {
   });
   const businessWords = /(شرکت|فروشگاه|تولید|خدمات|نمایندگی|کارگاه|مجموعه|گروه|صنایع|بازرگانی|مهندس|دفتر)/;
   const leadCandidates: PageData['leadCandidates'] = [];
-  $('div.SKNM.RW, div.SKNS.RW, div.AdsItem, [class*="ads-row"]').each((_, element) => {
+  const host = pageUrl.hostname.replace(/^www\./i, '').toLowerCase();
+  const matchedSpec = host.includes('iran-tejarat')
+    ? SOURCE_SELECTOR_REGISTRY['iran-tejarat']
+    : host.includes('niyazban')
+      ? SOURCE_SELECTOR_REGISTRY.niyazban
+      : null;
+  const primaryCardsSelector = matchedSpec?.cards.primary.join(', ') || 'div.SKNM.RW, div.SKNS.RW, div.AdsItem, [class*="ads-row"]';
+  const fallbackCardsSelector = matchedSpec?.cards.fallback.join(', ') || 'article.ad-card, article.listing-card, [data-ad-id], li.ad-item, .ad-box';
+  let cardNodes = $(primaryCardsSelector);
+  let selectorTier: SelectorTier = cardNodes.length > 0 ? 'primary' : 'none';
+  if (!cardNodes.length) {
+    cardNodes = $(fallbackCardsSelector);
+    if (cardNodes.length > 0) selectorTier = 'fallback';
+  }
+  cardNodes.each((_, element) => {
     const card = $(element);
-    const anchor = card.find('a[href*="/Sch"], a[href*="/Ads"], a[href*="/v/"]').filter((__, item) => clean($(item).text()).length > 2).first();
+    const anchor = card.find('a[href*="/Sch"], a[href*="/Ads"], a[href*="/v/"], a[href*="/ad/"], h2 a, h3 a, a[href]').filter((__, item) => clean($(item).text()).length > 2).first();
     const href = anchor.attr('href');
     const cardTitle = clean(anchor.text());
     const cardText = clean(card.text());
@@ -168,6 +188,9 @@ export function extractPage(html: string, pageUrl: URL): PageData {
       });
     } catch { /* malformed listing URLs are ignored */ }
   });
+  if (selectorTier === 'none' && !browserOnly && (phones.length > 0 || (title && title !== 'بدون عنوان'))) {
+    selectorTier = $('meta[property="og:title"]').length || ld.phones.length ? 'primary' : 'fallback';
+  }
   return {
     title: title.slice(0, 240),
     description: description.slice(0, 500),
@@ -178,6 +201,8 @@ export function extractPage(html: string, pageUrl: URL): PageData {
     isBusiness: businessWords.test(`${title} ${description} ${bodyText.slice(0, 1500)}`),
     email,
     socialLinks: [...socialLinks],
+    selectorVersion: SELECTOR_REGISTRY_VERSION,
+    selectorTier,
     leadCandidates,
   };
 }

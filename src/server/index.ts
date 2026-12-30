@@ -41,6 +41,7 @@ import { installTrustRoutes } from './trust-routes.js';
 import { evaluatePlanExportLimit, installBillingRoutes } from './plan-guard.js';
 import { installSetupHealthRoutes } from './setup-health.js';
 import { installOnboardingRoutes } from './onboarding-routes.js';
+import { installSourceHealthRoutes } from './source-health.js';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -323,6 +324,7 @@ installTrustRoutes(app);
 installBillingRoutes(app);
 installSetupHealthRoutes(app, { isAuthenticated, authConfigured });
 installOnboardingRoutes(app);
+installSourceHealthRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
