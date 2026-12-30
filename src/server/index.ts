@@ -63,6 +63,7 @@ import { installSourceExpansionRoutes } from './directory-adapter-template.js';
 import { installMotivationalDashboardRoutes } from './motivational-dashboard.js';
 import { installMobileCompanionRoutes } from './mobile-pairing.js';
 import { installPlaybooksRoutes } from './playbooks-routes.js';
+import { installComplianceRoutes } from './compliance-routes.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -361,6 +362,7 @@ installSourceExpansionRoutes(app);
 installMotivationalDashboardRoutes(app);
 installMobileCompanionRoutes(app);
 installPlaybooksRoutes(app);
+installComplianceRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
