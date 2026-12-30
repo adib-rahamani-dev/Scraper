@@ -46,6 +46,7 @@ import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler }
 import { createDefaultLogger } from './logger.js';
 import { installObservabilityRoutes } from './observability.js';
 import { installLeadScoringRoutes } from './scoring-routes.js';
+import { installDedupRoutes } from './dedup-merge.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -327,6 +328,7 @@ const appLogger = createDefaultLogger(dirname(databasePath));
 appLogger.info('server', 'startup', 'سرویس محلی رادار سرنخ راه‌اندازی شد');
 installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger: appLogger });
 installLeadScoringRoutes(app);
+installDedupRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
