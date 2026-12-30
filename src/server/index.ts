@@ -61,6 +61,7 @@ import { installIntegrationsRoutes } from './integrations-routes.js';
 import { installWorkspaceRoutes } from './workspaces-routes.js';
 import { installSourceExpansionRoutes } from './directory-adapter-template.js';
 import { installMotivationalDashboardRoutes } from './motivational-dashboard.js';
+import { installMobileCompanionRoutes } from './mobile-pairing.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -357,6 +358,7 @@ installIntegrationsRoutes(app);
 installWorkspaceRoutes(app);
 installSourceExpansionRoutes(app);
 installMotivationalDashboardRoutes(app);
+installMobileCompanionRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
