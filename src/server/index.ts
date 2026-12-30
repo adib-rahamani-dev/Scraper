@@ -45,6 +45,7 @@ import { installSourceHealthRoutes } from './source-health.js';
 import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler } from './data-safety.js';
 import { createDefaultLogger } from './logger.js';
 import { installObservabilityRoutes } from './observability.js';
+import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
 
@@ -71,13 +72,6 @@ const isVercel = false;
 ensureBusinessContactSchema(db);
 ensureOutreachSchema();
 applyRuntimeRateLimits(getRateLimitConfig());
-
-function constantTimeTokenMatch(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
-  const ba = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-}
 
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
@@ -163,11 +157,6 @@ const sessionSecret = process.env.APP_SESSION_SECRET;
 const authConfigured = Boolean(passwordHash && sessionSecret);
 const sessionCookie = 'lead_radar_session';
 const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
-
-function equalHex(left: string, right: string): boolean {
-  if (!/^[0-9a-f]{64}$/i.test(left) || !/^[0-9a-f]{64}$/i.test(right)) return false;
-  return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
-}
 
 function isAuthenticated(request: express.Request): boolean {
   if (!authConfigured) return !isVercel;
@@ -851,19 +840,6 @@ app.post('/api/leads/bulk-delete', async (request, response) => {
   await persistDatabase();
   response.json({ ok: true, changed });
 });
-
-function csvCell(value: unknown): string {
-  return safeCsvCell(value);
-}
-
-function sendCsv(response: express.Response, leads: Lead[], name: string): void {
-  const header = ['عنوان', 'شماره تماس', 'شهر', 'دسته‌بندی', 'منبع', 'امتیاز', 'وضعیت', 'لینک', 'تاریخ'];
-  const rows = leads.map((lead) => [lead.title, lead.phone, lead.city, lead.category, lead.source, lead.score, lead.status, lead.url, lead.discoveredAt]);
-  const csv = `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}`;
-  response.setHeader('content-type', 'text/csv; charset=utf-8');
-  response.setHeader('content-disposition', `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.csv"`);
-  response.send(csv);
-}
 
 app.get('/api/export.csv', (request, response) => {
   const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
