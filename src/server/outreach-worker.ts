@@ -1,4 +1,5 @@
 import { MESSENGER_PLATFORMS } from '../shared/outreach.js';
+import { isSyntheticDemoPhone } from '../shared/demo-dataset.js';
 import {
   assertValidPlatform,
   countSentTodayForPlatform,
@@ -171,6 +172,12 @@ async function runCampaignLoop(campaignId: number, controller: CampaignControlle
         lastMessage: 'تمام پیام‌های صف پردازش شدند.',
       });
       break;
+    }
+
+    if (isSyntheticDemoPhone(nextItem.phone)) {
+      updateOutreachItemState(nextItem.id, 'skipped', 'شماره نمونه حالت دمو (ارسال واقعی انجام نشد)');
+      refreshCampaignCounters(campaignId);
+      continue;
     }
 
     if (isPhoneBlacklisted(nextItem.phone)) {

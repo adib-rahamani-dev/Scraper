@@ -83,6 +83,7 @@ export type Lead = {
   contactBasis?: string;
   verifiedAt?: string;
   provenance?: BusinessContactProvenance[];
+  isDemo?: boolean;
 };
 
 export type BusinessContactProvenance = {

@@ -28,12 +28,14 @@ import TrustCenterView from './TrustCenterView';
 import TrialBanner from './TrialBanner';
 import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
 import GuidedSetupModal from './GuidedSetupModal';
+import OnboardingWizard from './OnboardingWizard';
+import HelpCenterView from './HelpCenterView';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'trust' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'trust' | 'help' | 'settings';
 class AuthRequiredError extends Error {}
 class LicenseRequiredError extends Error {
   license: LicenseSnapshot | null;
@@ -98,13 +100,14 @@ const navGroups: NavGroup[] = [
       { id: 'runs', label: 'تاریخچه اجرا', icon: Activity },
       { id: 'exports', label: 'خروجی و گزارش', icon: FileSpreadsheet },
       { id: 'trust', label: 'حریم خصوصی و اعتماد', icon: ShieldCheck },
+      { id: 'help', label: 'مرکز راهنما و آموزش', icon: CircleHelp },
       { id: 'settings', label: 'تنظیمات', icon: Settings },
     ],
   },
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
-const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'trust', 'settings']);
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'trust', 'help', 'settings']);
 function readInitialView(): View {
   try {
     const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
@@ -141,6 +144,16 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('setup') === 'guided';
   });
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const clearDemoData = async () => {
+    try {
+      const res = await api<{ deletedLeads: number }>('/api/onboarding/clear-demo', { method: 'POST', body: '{}' });
+      await loadAll(true);
+      setToast({ kind: 'ok', text: `${res.deletedLeads.toLocaleString('fa-IR')} سرنخ نمونه با موفقیت پاک شد.` });
+    } catch (e) {
+      setToast({ kind: 'error', text: e instanceof Error ? e.message : 'پاک‌سازی داده نمونه انجام نشد.' });
+    }
+  };
   const openUpgrade = (ctx: UpgradeContext | string = {}) => {
     setUpgradeContext(typeof ctx === 'string' ? { reason: ctx } : ctx);
     setUpgradeOpen(true);
@@ -470,6 +483,10 @@ export default function App() {
               <Sliders size={14} />
               <span>{rateLimit ? `${faNumber(Math.round(rateLimit.browserIntervalMs / 1000))}ث · ${faNumber(rateLimit.hourlyBrowserLimit)}/س` : 'ریت‌لیمیت'}</span>
             </button>
+            <button type="button" className="rate-pill-btn" onClick={() => setWizardOpen(true)} title="راهنمای شروع سریع در ۴ قدم">
+              <Sparkles size={14} />
+              <span>شروع سریع</span>
+            </button>
             <button type="button" className="rate-pill-btn" onClick={() => setGuidedSetupOpen(true)} title="بررسی سلامت سیستم و نصب هدایت‌شده افزونه">
               <ShieldCheck size={14} />
               <span>سلامت سیستم</span>
@@ -485,6 +502,17 @@ export default function App() {
         <section className="workspace">
           <ExtensionSetup onOpenGuided={() => setGuidedSetupOpen(true)} />
           <TrialBanner license={licenseInfo} onUpgrade={(reason) => openUpgrade({ reason, intent: licenseInfo?.normalizedPlan === 'trial' ? 'upgrade' : 'renew' })} />
+          {leads.some((l) => l.isDemo) && (
+            <div className="trial-countdown-banner" role="status" aria-label="وضعیت حالت دمو">
+              <div className="trial-countdown-info">
+                <Sparkles size={17} />
+                <span><strong>حالت دمو فعال است:</strong> {faNumber(leads.filter((l) => l.isDemo).length)} سرنخ نمونه (غیرواقعی) نمایش داده می‌شود؛ این داده‌ها وارد خروجی Excel/CSV نمی‌شوند و پیام واقعی نمی‌گیرند.</span>
+              </div>
+              <button type="button" className="ghost-button" onClick={() => void clearDemoData()}>
+                <Trash2 size={15} /> پاک‌کردن داده‌های نمونه
+              </button>
+            </div>
+          )}
           {dashboard && loadError && <div className="stale-data-warning" role="alert"><AlertTriangle size={19}/><span>اطلاعات فعلی مربوط به آخرین اتصال موفق است. {loadError}</span><button className="ghost-button" onClick={()=>void loadAll(true)}>تلاش دوباره</button></div>}
           <div className="workspace-utilities"><span className="workspace-breadcrumb">فضای کاری <span>/</span> <b>{navItems.find(item=>item.id===view)?.label}</b></span><CombinedExportControl/></div>
           {loading && !dashboard ? <LoadingState /> : !dashboard ? <section className="panel app-load-error" role="alert"><AlertTriangle size={30}/><h1>ارتباط با سرویس محلی برقرار نشد</h1><p>{loadError || 'سرویس را اجرا کن و دوباره تلاش کن.'}</p><button className="primary-button" onClick={() => void loadAll()}><RefreshCw size={17}/> تلاش دوباره</button></section> : <ErrorBoundary key={view} label={navItems.find(item => item.id === view)?.label}>
@@ -499,12 +527,20 @@ export default function App() {
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
             {view === 'exports' && <ExportsView leads={leads} projects={projects} license={licenseInfo} onUpgrade={openUpgrade} />}
             {view === 'trust' && <TrustCenterView onToast={(kind, text)=>setToast({kind, text})} />}
+            {view === 'help' && <HelpCenterView onOpenWizard={() => setWizardOpen(true)} onOpenGuidedSetup={() => setGuidedSetupOpen(true)} onNavigate={(v) => handleNavigate(v)} />}
             {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
           </ErrorBoundary>}
         </section>
       </main>
       <UpgradeModal open={upgradeOpen} license={licenseInfo} context={upgradeContext} onClose={() => setUpgradeOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
       <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
+      <OnboardingWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onSeeded={() => void loadAll(true)}
+        onStartRealSearch={(topic, city) => void launchCampaign(topic, city, ['iran-tejarat', 'niyazban'], false)}
+        onToast={(kind, text) => setToast({ kind, text })}
+      />
 
       <nav className="mobile-bottom-nav" aria-label="ناوبری سریع موبایل">
         {([['analytics', 'نمای کلی', LayoutDashboard], ['dashboard', 'جست‌وجو', Radar], ['leads', 'سرنخ‌ها', Users], ['outreach', 'پیام‌رسان', MessageCircle]] as const).map(([id, label, Icon]) => (

@@ -40,6 +40,7 @@ import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel
 import { installTrustRoutes } from './trust-routes.js';
 import { evaluatePlanExportLimit, installBillingRoutes } from './plan-guard.js';
 import { installSetupHealthRoutes } from './setup-health.js';
+import { installOnboardingRoutes } from './onboarding-routes.js';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -321,6 +322,7 @@ installCloudRelayRoutes(app, port);
 installTrustRoutes(app);
 installBillingRoutes(app);
 installSetupHealthRoutes(app, { isAuthenticated, authConfigured });
+installOnboardingRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
@@ -852,7 +854,7 @@ function sendCsv(response: express.Response, leads: Lead[], name: string): void 
 
 app.get('/api/export.csv', (request, response) => {
   const projectId = request.query.projectId ? Number(request.query.projectId) : undefined;
-  const rows = listLeads({ projectId, limit: 100_000 });
+  const rows = listLeads({ projectId, excludeDemo: request.query.includeDemo !== '1', limit: 100_000 });
   const gate = evaluatePlanExportLimit(rows.length, request.query as Record<string, unknown>);
   if (!gate.allowed) return response.status(gate.status).json(gate);
   sendCsv(response, gate.sliceTo !== null ? rows.slice(0, gate.sliceTo) : rows, 'lead-radar');
@@ -861,7 +863,8 @@ app.get('/api/export/all.xlsx',async(request,response)=>{
   try {
     const count=Number((db.prepare('SELECT COUNT(*) n FROM leads').get() as {n:number}).n);
     if(count>100000)throw new Error('بانک منابع عمومی بیش از سقف خروجی یکجا است؛ خروجی ناقص ساخته نشد.');
-    const groups=[{origin:'بانک محلی تماس‌های عمومی',ads:enrichBusinessLeads(db,listLeads({limit:100000})).map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,contact_source:lead.contactSource||'public-html',website:lead.website||'',address:lead.address||'',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))},{origin:'بانک محلی افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
+    const excludeDemo = request.query.includeDemo !== '1';
+    const groups=[{origin:'بانک محلی تماس‌های عمومی',ads:enrichBusinessLeads(db,listLeads({excludeDemo,limit:100000})).map(lead=>({...lead,topic:lead.category,region:lead.address||'',price:'',description:lead.description||'',note:'',saved_at:lead.discoveredAt,contact_source:lead.contactSource||'public-html',website:lead.website||'',address:lead.address||'',verified_at:lead.verifiedAt||'',provenance:JSON.stringify(lead.provenance||[])}))},{origin:'بانک محلی افزونه',ads:db.prepare('SELECT * FROM captured_ads ORDER BY saved_at DESC').all() as unknown as ExportAd[]}];
     if(request.query.includeCompanion==='1'){
       groups.push({origin:'مرورگر محلی',ads:await companionExportAds()});
     }
@@ -874,7 +877,7 @@ app.get('/api/export/all.xlsx',async(request,response)=>{
   }catch(error){response.status(503).json({error:error instanceof Error&&/خروجی|بانک|داده/.test(error.message)?error.message:'همراه محلی در دسترس نیست؛ آن را اجرا کن تا خروجی کلی کامل ساخته شود.'});}
 });
 app.get('/api/export.xlsx',async(request,response)=>{
-  const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,limit:100000})),request.query);
+  const leads=filterExportLeads(enrichBusinessLeads(db,listLeads({campaignId:request.query.campaignId?Number(request.query.campaignId):undefined,excludeDemo:request.query.includeDemo!=='1',limit:100000})),request.query);
   const gate=evaluatePlanExportLimit(leads.length,request.query as Record<string,unknown>);
   if(!gate.allowed)return response.status(gate.status).json(gate);
   const out=gate.sliceTo!==null?leads.slice(0,gate.sliceTo):leads;
@@ -884,7 +887,7 @@ app.get('/api/export.xlsx',async(request,response)=>{
 app.get('/api/campaigns/:id/export.csv', (request, response) => {
   const campaign = getCampaign(Number(request.params.id));
   if (!campaign) return response.status(404).json({ error: 'پویش پیدا نشد.' });
-  const rows = listLeads({ campaignId: campaign.id, limit: 100_000 });
+  const rows = listLeads({ campaignId: campaign.id, excludeDemo: request.query.includeDemo !== '1', limit: 100_000 });
   const gate = evaluatePlanExportLimit(rows.length, request.query as Record<string, unknown>);
   if (!gate.allowed) return response.status(gate.status).json(gate);
   sendCsv(response, gate.sliceTo !== null ? rows.slice(0, gate.sliceTo) : rows, `lead-radar-campaign-${campaign.id}`);

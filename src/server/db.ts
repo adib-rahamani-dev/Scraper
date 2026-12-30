@@ -113,6 +113,9 @@ const leadColumns = db.prepare('PRAGMA table_info(leads)').all() as unknown as A
 if (!leadColumns.some((column) => column.name === 'note')) {
   db.exec("ALTER TABLE leads ADD COLUMN note TEXT NOT NULL DEFAULT '';");
 }
+if (!leadColumns.some((column) => column.name === 'is_demo')) {
+  db.exec('ALTER TABLE leads ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;');
+}
 const projectColumns = db.prepare('PRAGMA table_info(projects)').all() as unknown as Array<{ name: string }>;
 if (!projectColumns.some((column) => column.name === 'campaign_id')) {
   db.exec('ALTER TABLE projects ADD COLUMN campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL;');
@@ -171,6 +174,7 @@ type LeadRow = {
   is_business: number;
   discovered_at: string;
   note?: string;
+  is_demo?: number;
 };
 
 type RunRow = {
@@ -248,6 +252,7 @@ function mapLead(row: LeadRow): Lead {
     isBusiness: Boolean(row.is_business),
     discoveredAt: row.discovered_at,
     note: row.note ?? '',
+    isDemo: Boolean(row.is_demo),
   };
 }
 
@@ -382,16 +387,30 @@ export type NewLead = Omit<Lead, 'id' | 'phoneMasked' | 'status' | 'discoveredAt
 export function insertLead(input: NewLead): boolean {
   const result = db.prepare(`
     INSERT OR IGNORE INTO leads
-      (project_id, run_id, source, title, phone, city, category, url, score, status, is_business, discovered_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)
-  `).run(input.projectId, input.runId, input.source, input.title, input.phone, input.city, input.category,
-    input.url, input.score, input.isBusiness ? 1 : 0, new Date().toISOString());
+      (project_id, run_id, source, title, phone, city, category, url, score, status, is_business, note, is_demo, discovered_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)
+  `).run(
+    input.projectId,
+    input.runId,
+    input.source,
+    input.title,
+    input.phone,
+    input.city,
+    input.category,
+    input.url,
+    input.score,
+    input.isBusiness ? 1 : 0,
+    String(input.note ?? '').slice(0, 2000),
+    input.isDemo ? 1 : 0,
+    new Date().toISOString(),
+  );
   return result.changes > 0;
 }
 
-export function listLeads(filters: { projectId?: number; campaignId?: number; search?: string; status?: string; limit?: number } = {}): Lead[] {
+export function listLeads(filters: { projectId?: number; campaignId?: number; search?: string; status?: string; excludeDemo?: boolean; limit?: number } = {}): Lead[] {
   const where: string[] = [];
   const params: Array<string | number> = [];
+  if (filters.excludeDemo) { where.push('COALESCE(is_demo, 0) = 0'); }
   if (filters.projectId) { where.push('project_id = ?'); params.push(filters.projectId); }
   if (filters.campaignId) { where.push('project_id IN (SELECT id FROM projects WHERE campaign_id = ?)'); params.push(filters.campaignId); }
   if (filters.status) { where.push('status = ?'); params.push(filters.status); }
