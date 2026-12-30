@@ -50,6 +50,7 @@ import { installDedupRoutes } from './dedup-merge.js';
 import { installCrmRoutes } from './crm-routes.js';
 import { installOutreachSequenceRoutes } from './outreach-sequences.js';
 import { installCampaignAnalyticsRoutes } from './campaign-analytics.js';
+import { installTargetingRoutes } from './targeting-routes.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -335,6 +336,7 @@ installDedupRoutes(app);
 installCrmRoutes(app);
 installOutreachSequenceRoutes(app);
 installCampaignAnalyticsRoutes(app);
+installTargetingRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
