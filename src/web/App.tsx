@@ -27,6 +27,7 @@ import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './
 import TrustCenterView from './TrustCenterView';
 import TrialBanner from './TrialBanner';
 import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
+import GuidedSetupModal from './GuidedSetupModal';
 import { getDesktopBridgeStatus, type DesktopBridgeStatus } from './browser-bridge';
 import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } from '../shared/lead-bank';
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
@@ -136,6 +137,10 @@ export default function App() {
   const [licenseInfo, setLicenseInfo] = useState<LicenseSnapshot | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeContext, setUpgradeContext] = useState<UpgradeContext>({});
+  const [guidedSetupOpen, setGuidedSetupOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('setup') === 'guided';
+  });
   const openUpgrade = (ctx: UpgradeContext | string = {}) => {
     setUpgradeContext(typeof ctx === 'string' ? { reason: ctx } : ctx);
     setUpgradeOpen(true);
@@ -465,6 +470,10 @@ export default function App() {
               <Sliders size={14} />
               <span>{rateLimit ? `${faNumber(Math.round(rateLimit.browserIntervalMs / 1000))}ث · ${faNumber(rateLimit.hourlyBrowserLimit)}/س` : 'ریت‌لیمیت'}</span>
             </button>
+            <button type="button" className="rate-pill-btn" onClick={() => setGuidedSetupOpen(true)} title="بررسی سلامت سیستم و نصب هدایت‌شده افزونه">
+              <ShieldCheck size={14} />
+              <span>سلامت سیستم</span>
+            </button>
             <button type="button" className="icon-btn cmd-trigger" onClick={() => { setCmdQuery(''); setCmdOpen(true); }} title="دسترسی سریع (Ctrl+K)" aria-label="دسترسی سریع"><Command size={18} /></button>
             <div className={`live-pill ${loadError ? 'offline' : ''}`} title={loadError || (refreshedAt ? `آخرین به‌روزرسانی: ${faDate(refreshedAt)}` : 'در حال بررسی ارتباط محلی')}><i />{loadError ? 'ارتباط محلی قطع است' : dashboard ? 'دادهٔ محلی متصل' : 'در حال اتصال…'}</div>
             <button type="button" className="icon-btn theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'تغییر به حالت روشن' : 'تغییر به حالت تاریک'} aria-label="تغییر تم رنگی">{theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
@@ -474,7 +483,7 @@ export default function App() {
         </header>
 
         <section className="workspace">
-          <ExtensionSetup/>
+          <ExtensionSetup onOpenGuided={() => setGuidedSetupOpen(true)} />
           <TrialBanner license={licenseInfo} onUpgrade={(reason) => openUpgrade({ reason, intent: licenseInfo?.normalizedPlan === 'trial' ? 'upgrade' : 'renew' })} />
           {dashboard && loadError && <div className="stale-data-warning" role="alert"><AlertTriangle size={19}/><span>اطلاعات فعلی مربوط به آخرین اتصال موفق است. {loadError}</span><button className="ghost-button" onClick={()=>void loadAll(true)}>تلاش دوباره</button></div>}
           <div className="workspace-utilities"><span className="workspace-breadcrumb">فضای کاری <span>/</span> <b>{navItems.find(item=>item.id===view)?.label}</b></span><CombinedExportControl/></div>
@@ -495,6 +504,7 @@ export default function App() {
         </section>
       </main>
       <UpgradeModal open={upgradeOpen} license={licenseInfo} context={upgradeContext} onClose={() => setUpgradeOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
+      <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} onToast={(kind, text) => setToast({ kind, text })} />
 
       <nav className="mobile-bottom-nav" aria-label="ناوبری سریع موبایل">
         {([['analytics', 'نمای کلی', LayoutDashboard], ['dashboard', 'جست‌وجو', Radar], ['leads', 'سرنخ‌ها', Users], ['outreach', 'پیام‌رسان', MessageCircle]] as const).map(([id, label, Icon]) => (

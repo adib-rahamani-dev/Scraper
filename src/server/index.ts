@@ -39,6 +39,7 @@ import { getAgentApiEnabled, installAgentApi } from './agent-api.js';
 import { installCloudRelayRoutes, startCloudRelayScheduler, stopCloudflareTunnel } from './cloud-relay.js';
 import { installTrustRoutes } from './trust-routes.js';
 import { evaluatePlanExportLimit, installBillingRoutes } from './plan-guard.js';
+import { installSetupHealthRoutes } from './setup-health.js';
 
 function companionHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -319,6 +320,7 @@ installAgentApi(app, isAuthenticated);
 installCloudRelayRoutes(app, port);
 installTrustRoutes(app);
 installBillingRoutes(app);
+installSetupHealthRoutes(app, { isAuthenticated, authConfigured });
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
