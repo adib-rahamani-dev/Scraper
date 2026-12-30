@@ -45,6 +45,7 @@ import { installSourceHealthRoutes } from './source-health.js';
 import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler } from './data-safety.js';
 import { createDefaultLogger } from './logger.js';
 import { installObservabilityRoutes } from './observability.js';
+import { installLeadScoringRoutes } from './scoring-routes.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -325,6 +326,7 @@ recoverInterruptedRuns(db);
 const appLogger = createDefaultLogger(dirname(databasePath));
 appLogger.info('server', 'startup', 'سرویس محلی رادار سرنخ راه‌اندازی شد');
 installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger: appLogger });
+installLeadScoringRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
