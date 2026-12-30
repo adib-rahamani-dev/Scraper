@@ -48,6 +48,7 @@ import { installObservabilityRoutes } from './observability.js';
 import { installLeadScoringRoutes } from './scoring-routes.js';
 import { installDedupRoutes } from './dedup-merge.js';
 import { installCrmRoutes } from './crm-routes.js';
+import { installOutreachSequenceRoutes } from './outreach-sequences.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -331,6 +332,7 @@ installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger:
 installLeadScoringRoutes(app);
 installDedupRoutes(app);
 installCrmRoutes(app);
+installOutreachSequenceRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
