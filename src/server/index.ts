@@ -43,6 +43,8 @@ import { installSetupHealthRoutes } from './setup-health.js';
 import { installOnboardingRoutes } from './onboarding-routes.js';
 import { installSourceHealthRoutes } from './source-health.js';
 import { installDataSafetyRoutes, recoverInterruptedRuns, startBackupScheduler } from './data-safety.js';
+import { createDefaultLogger } from './logger.js';
+import { installObservabilityRoutes } from './observability.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
 
@@ -331,6 +333,9 @@ installSourceHealthRoutes(app);
 const backupDir = process.env.LEAD_RADAR_BACKUP_DIR || joinPath(dirname(databasePath), 'backups');
 installDataSafetyRoutes(app, { getDb: () => db, backupDir, dbPath: databasePath, reopenFn: () => { reopenDatabase(); } });
 recoverInterruptedRuns(db);
+const appLogger = createDefaultLogger(dirname(databasePath));
+appLogger.info('server', 'startup', 'سرویس محلی رادار سرنخ راه‌اندازی شد');
+installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger: appLogger });
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });

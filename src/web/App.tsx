@@ -27,6 +27,7 @@ import { LicenseGateScreen, LicenseSettingsCard, type LicenseSnapshot } from './
 import TrustCenterView from './TrustCenterView';
 import TrialBanner from './TrialBanner';
 import SourceHealthBanner from './SourceHealthBanner';
+import SystemHealthView from './SystemHealthView';
 import UpgradeModal, { type UpgradeContext } from './UpgradeModal';
 import GuidedSetupModal from './GuidedSetupModal';
 import OnboardingWizard from './OnboardingWizard';
@@ -36,7 +37,7 @@ import { bankSearchText, filterBankLeads, visibleLeadsCsv, type BankFilters } fr
 import { iranPhoneAreaInfo } from '../shared/iran-geography';
 import './bank-actions.css';
 
-type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'trust' | 'help' | 'settings';
+type View = 'dashboard' | 'business' | 'analytics' | 'projects' | 'leads' | 'captured' | 'outreach' | 'ratelimit' | 'runs' | 'exports' | 'health' | 'trust' | 'help' | 'settings';
 class AuthRequiredError extends Error {}
 class LicenseRequiredError extends Error {
   license: LicenseSnapshot | null;
@@ -100,6 +101,7 @@ const navGroups: NavGroup[] = [
       { id: 'ratelimit', label: 'کنترل ریت‌لیمیت', icon: Sliders },
       { id: 'runs', label: 'تاریخچه اجرا', icon: Activity },
       { id: 'exports', label: 'خروجی و گزارش', icon: FileSpreadsheet },
+      { id: 'health', label: 'سلامت سیستم و پشتیبانی', icon: Activity },
       { id: 'trust', label: 'حریم خصوصی و اعتماد', icon: ShieldCheck },
       { id: 'help', label: 'مرکز راهنما و آموزش', icon: CircleHelp },
       { id: 'settings', label: 'تنظیمات', icon: Settings },
@@ -108,7 +110,7 @@ const navGroups: NavGroup[] = [
 ];
 const navItems = navGroups.flatMap(g => g.items);
 
-const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'trust', 'help', 'settings']);
+const VALID_VIEWS = new Set<View>(['dashboard', 'business', 'analytics', 'projects', 'leads', 'captured', 'outreach', 'ratelimit', 'runs', 'exports', 'health', 'trust', 'help', 'settings']);
 function readInitialView(): View {
   try {
     const hash = window.location.hash.replace(/^#\/?/, '').trim() as View;
@@ -528,6 +530,7 @@ export default function App() {
             {view === 'ratelimit' && <><PageHead eyebrow="پایش و تنظیمات ترافیک" title="کنترل ریت‌لیمیت و سهمیه منابع" description="کنترل زندهٔ تاخیر، همزمانی، نوسان انسانی و سهمیه ساعتی دیوار، شیپور، گوگل‌مپ و خزنده‌های وب." /><RateLimitControl standalone onSaved={()=>void loadAll(true)}/></>}
             {view === 'runs' && <RunsView runs={runs} onRefresh={() => void loadAll(true)} />}
             {view === 'exports' && <ExportsView leads={leads} projects={projects} license={licenseInfo} onUpgrade={openUpgrade} />}
+            {view === 'health' && <SystemHealthView onToast={(kind, text) => setToast({ kind, text })} />}
             {view === 'trust' && <TrustCenterView onToast={(kind, text)=>setToast({kind, text})} />}
             {view === 'help' && <HelpCenterView onOpenWizard={() => setWizardOpen(true)} onOpenGuidedSetup={() => setGuidedSetupOpen(true)} onNavigate={(v) => handleNavigate(v)} />}
             {view === 'settings' && <><LicenseSettingsCard onToast={(kind, text)=>setToast({kind, text})} onLicenseChanged={setLicenseInfo}/><DesktopUpdateControl/><AgentApiCard onToast={(kind, text)=>setToast({kind, text})}/><GooglePlacesKeyCard onSaved={(msg)=>setToast({kind:'ok',text:msg})}/><RateLimitControl onSaved={()=>void loadAll(true)}/><SettingsView /></>}
