@@ -47,6 +47,7 @@ import { createDefaultLogger } from './logger.js';
 import { installObservabilityRoutes } from './observability.js';
 import { installLeadScoringRoutes } from './scoring-routes.js';
 import { installDedupRoutes } from './dedup-merge.js';
+import { installCrmRoutes } from './crm-routes.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -329,6 +330,7 @@ appLogger.info('server', 'startup', 'سرویس محلی رادار سرنخ ر�
 installObservabilityRoutes(app, { getDb: () => db, dbPath: databasePath, logger: appLogger });
 installLeadScoringRoutes(app);
 installDedupRoutes(app);
+installCrmRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
