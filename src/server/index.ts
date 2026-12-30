@@ -59,6 +59,7 @@ import { installAiAssistRoutes } from './ai-assist.js';
 import { installAutomationRoutes } from './automation-rules.js';
 import { installIntegrationsRoutes } from './integrations-routes.js';
 import { installWorkspaceRoutes } from './workspaces-routes.js';
+import { installSourceExpansionRoutes } from './directory-adapter-template.js';
 import { constantTimeTokenMatch, equalHex, sendCsv } from './server-helpers.js';
 import { databasePath, reopenDatabase } from './db.js';
 import { dirname, join as joinPath } from 'node:path';
@@ -353,6 +354,7 @@ installAiAssistRoutes(app);
 installAutomationRoutes(app);
 installIntegrationsRoutes(app);
 installWorkspaceRoutes(app);
+installSourceExpansionRoutes(app);
 
 app.post('/api/auth/logout', (_request, response) => {
   response.clearCookie(sessionCookie, { path: '/' });
