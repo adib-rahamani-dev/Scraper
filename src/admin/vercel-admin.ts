@@ -1,7 +1,23 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import express from 'express';
 import { formatHwidCode, issueLicenseToken, type LicensePlan } from '../shared/license.js';
 import { mountVercelCloudRelay } from './cloud-relay-routes.js';
+import {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_TTL_MS,
+  appendAdminAuditLog,
+  checkLoginLockout,
+  clearLoginFailures,
+  createSignedAdminSession,
+  isAdminAuthConfigured,
+  parseSignedAdminSession,
+  readAdminAuditLog,
+  recordLoginFailure,
+  shouldRotateSession,
+  verifyAdminPassword,
+  verifyTotpCode,
+  type ParsedAdminSession,
+} from './admin-security.js';
 
 export type CustomerLicenseRecord = {
   lid: string;
@@ -20,8 +36,8 @@ export type CustomerLicenseRecord = {
 
 const BLOB_PATH = 'lead-radar-admin/licenses.json';
 const SALES_BLOB_PATH = 'lead-radar-admin/sales-config.json';
-const SESSION_COOKIE = 'lr_admin_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE = ADMIN_SESSION_COOKIE;
+const SESSION_TTL_MS = ADMIN_SESSION_TTL_MS;
 
 export type AdminSalesConfig = {
   brandName: string;
@@ -31,26 +47,34 @@ export type AdminSalesConfig = {
   supportNote: string;
 };
 
-function equalHex(a: string, b: string): boolean {
-  if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
-  return timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+function readCookie(req: express.Request, name: string): string | undefined {
+  return req.headers.cookie
+    ?.split(';')
+    .map((p) => p.trim())
+    .find((p) => p.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+}
+
+function getAdminSession(req: express.Request): ParsedAdminSession | null {
+  const secret = process.env.APP_SESSION_SECRET || '';
+  if (!isAdminAuthConfigured()) return null;
+  return parseSignedAdminSession(readCookie(req, SESSION_COOKIE), secret);
 }
 
 function isAdminAuthenticated(req: express.Request): boolean {
-  const secret = process.env.APP_SESSION_SECRET || '';
-  const passHash = process.env.APP_PASSWORD_SHA256 || '';
-  if (!secret || !passHash) return false;
-  const raw = req.headers.cookie
-    ?.split(';')
-    .map((p) => p.trim())
-    .find((p) => p.startsWith(`${SESSION_COOKIE}=`))
-    ?.slice(SESSION_COOKIE.length + 1);
-  if (!raw) return false;
-  const [expText, sig] = raw.split('.');
-  const exp = Number(expText);
-  if (!expText || !sig || !Number.isSafeInteger(exp) || exp <= Date.now()) return false;
-  const expected = createHmac('sha256', secret).update(expText).digest('hex');
-  return equalHex(sig, expected);
+  return Boolean(getAdminSession(req));
+}
+
+function issueSessionCookie(res: express.Response, secret: string): ParsedAdminSession {
+  const { token, session } = createSignedAdminSession(secret);
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.ADMIN_COOKIE_INSECURE !== '1',
+    sameSite: 'strict',
+    maxAge: SESSION_TTL_MS,
+    path: '/',
+  });
+  return session;
 }
 
 async function readLicensesBlob(): Promise<CustomerLicenseRecord[]> {
@@ -286,6 +310,7 @@ function renderAdminHtml(): string {
             <form class="login-box" id="login_form">
               <div class="brand"><div class="logo">LR</div><div><h1>پنل مدیریت رادار لید</h1><div class="sub">مدیریت مشتریان و صدور لایسنس</div></div></div>
               <label>رمز مدیریت<input id="pw" type="password" required autofocus placeholder="رمز ورود ادمین..." /></label>
+              <label>کد دو مرحله‌ای (اختیاری / در صورت فعال بودن 2FA)<input id="totp" type="text" inputmode="numeric" maxlength="6" placeholder="مثلاً 123456" autocomplete="one-time-code" style="direction:ltr;text-align:center" /></label>
               \${state.error ? '<div class="err">' + esc(state.error) + '</div>' : ''}
               <button class="btn-primary" type="submit">ورود به پنل ادمین</button>
             </form>
@@ -463,7 +488,13 @@ function renderAdminHtml(): string {
       e.preventDefault();
       state.error = '';
       try {
-        await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: document.getElementById('pw').value }) });
+        await api('/api/admin/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            password: document.getElementById('pw').value,
+            totpCode: document.getElementById('totp')?.value || '',
+          }),
+        });
         state.auth = true;
         await loadCustomers();
       } catch (err) { state.error = err.message; }
@@ -539,8 +570,6 @@ function renderAdminHtml(): string {
 </html>`;
 }
 
-const adminFailedLogins = new Map<string, { count: number; resetAt: number }>();
-
 export function createVercelAdminApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -572,49 +601,90 @@ export function createVercelAdminApp(): express.Express {
   });
 
   app.get('/api/admin/me', (req, res) => {
-    const configured = Boolean(process.env.APP_PASSWORD_SHA256 && process.env.APP_SESSION_SECRET);
-    res.json({ authenticated: isAdminAuthenticated(req), configured });
+    const configured = isAdminAuthConfigured();
+    const session = getAdminSession(req);
+    const usingLegacyHash = !process.env.APP_PASSWORD_SCRYPT && Boolean(process.env.APP_PASSWORD_SHA256);
+    res.json({
+      authenticated: Boolean(session),
+      configured,
+      totpRequired: Boolean(process.env.APP_ADMIN_TOTP_SECRET),
+      usingLegacyHash,
+    });
   });
 
-  app.post('/api/admin/login', (req, res) => {
+  app.post('/api/admin/login', async (req, res) => {
     const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0]!.trim();
-    const now = Date.now();
-    if (adminFailedLogins.size > 500) {
-      for (const [k, v] of adminFailedLogins.entries()) if (now > v.resetAt) adminFailedLogins.delete(k);
+    const lockout = await checkLoginLockout(ip);
+    if (lockout.locked) {
+      res.setHeader('Retry-After', String(lockout.retryAfterSeconds));
+      return res.status(429).json({
+        error: `تلاش‌های ناموفق بیش از حد مجاز است؛ ${Math.ceil(lockout.retryAfterSeconds / 60)} دقیقه بعد دوباره تلاش کنید.`,
+      });
     }
-    const prev = adminFailedLogins.get(ip);
-    if (prev && now < prev.resetAt && prev.count >= 6) {
-      return res.status(429).json({ error: 'تلاش‌های ناموفق بیش از حد مجاز است؛ چند دقیقه بعد دوباره تلاش کنید.' });
-    }
-    const passHash = process.env.APP_PASSWORD_SHA256 || '';
     const secret = process.env.APP_SESSION_SECRET || '';
-    if (!passHash || !secret) return res.status(503).json({ error: 'رمز مدیریت روی Vercel تنظیم نشده است.' });
-    const submitted = createHash('sha256').update(String(req.body?.password ?? '')).digest('hex');
-    if (!equalHex(submitted, passHash)) {
-      if (!prev || now > prev.resetAt) adminFailedLogins.set(ip, { count: 1, resetAt: now + 5 * 60_000 });
-      else prev.count++;
+    if (!isAdminAuthConfigured() || !secret) {
+      return res.status(503).json({ error: 'رمز مدیریت روی Vercel تنظیم نشده است.' });
+    }
+    const passwordCheck = verifyAdminPassword(String(req.body?.password ?? ''));
+    if (!passwordCheck.ok) {
+      await recordLoginFailure(ip);
+      await appendAdminAuditLog({ action: 'login_failed', actor: 'anonymous', targetId: 'admin', detail: 'invalid_password' });
       return res.status(401).json({ error: 'رمز ورود نادرست است.' });
     }
-    adminFailedLogins.delete(ip);
-    const exp = Date.now() + SESSION_TTL_MS;
-    const sig = createHmac('sha256', secret).update(String(exp)).digest('hex');
-    res.cookie(SESSION_COOKIE, `${exp}.${sig}`, { httpOnly: true, secure: true, sameSite: 'strict', maxAge: SESSION_TTL_MS, path: '/' });
-    res.json({ ok: true });
+    const totpSecret = (process.env.APP_ADMIN_TOTP_SECRET || '').trim();
+    if (totpSecret) {
+      const code = String(req.body?.totpCode ?? '');
+      if (!verifyTotpCode(totpSecret, code)) {
+        await recordLoginFailure(ip);
+        await appendAdminAuditLog({ action: 'login_failed', actor: 'anonymous', targetId: 'admin', detail: 'invalid_totp' });
+        return res.status(401).json({ error: 'کد دو مرحله‌ای (2FA) نادرست یا منقضی است.' });
+      }
+    }
+    await clearLoginFailures(ip);
+    const session = issueSessionCookie(res, secret);
+    await appendAdminAuditLog({
+      action: 'login',
+      actor: 'admin',
+      targetId: session.sid.slice(0, 8),
+      detail: passwordCheck.needsMigration ? 'method=legacy-sha256 (upgrade to APP_PASSWORD_SCRYPT recommended)' : `method=${passwordCheck.method}`,
+    });
+    res.json({ ok: true, needsHashMigration: passwordCheck.needsMigration });
   });
 
-  app.post('/api/admin/logout', (_req, res) => {
+  app.post('/api/admin/logout', async (_req, res) => {
     res.clearCookie(SESSION_COOKIE, { path: '/' });
+    await appendAdminAuditLog({ action: 'logout', actor: 'admin', targetId: 'session', detail: 'logout' });
     res.json({ ok: true });
   });
 
   const requireAdmin: express.RequestHandler = (req, res, next) => {
-    if (!isAdminAuthenticated(req)) return res.status(401).json({ error: 'لطفاً وارد پنل مدیریت شوید.' });
+    const session = getAdminSession(req);
+    if (!session) return res.status(401).json({ error: 'لطفاً وارد پنل مدیریت شوید.' });
+    const secret = process.env.APP_SESSION_SECRET || '';
+    if (secret && shouldRotateSession(session)) {
+      issueSessionCookie(res, secret);
+      void appendAdminAuditLog({ action: 'session_rotated', actor: 'admin', targetId: session.sid.slice(0, 8), detail: 'auto_rotate' });
+    }
     next();
   };
 
   mountVercelCloudRelay(app, requireAdmin);
 
   app.use('/api/admin', requireAdmin);
+
+  app.post('/api/admin/rotate-session', async (_req, res) => {
+    const secret = process.env.APP_SESSION_SECRET || '';
+    if (!secret) return res.status(503).json({ error: 'APP_SESSION_SECRET تنظیم نشده است.' });
+    const session = issueSessionCookie(res, secret);
+    await appendAdminAuditLog({ action: 'session_rotated', actor: 'admin', targetId: session.sid.slice(0, 8), detail: 'manual_rotate' });
+    res.json({ ok: true, expiresAt: new Date(session.exp).toISOString() });
+  });
+
+  app.get('/api/admin/audit-log', async (req, res) => {
+    const limit = Number(req.query.limit) || 100;
+    const entries = await readAdminAuditLog(limit);
+    res.json({ entries });
+  });
 
   app.get('/api/public/sales-config', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -642,6 +712,7 @@ export function createVercelAdminApp(): express.Express {
         supportNote: String(b.supportNote ?? current.supportNote).trim().slice(0, 400),
       };
       await writeSalesConfigBlob(next);
+      await appendAdminAuditLog({ action: 'sales_config', actor: 'admin', targetId: 'sales-config', detail: 'updated sales channels' });
       res.json({ ok: true, config: next });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'ذخیره تنظیمات فروش انجام نشد.' });
@@ -707,6 +778,12 @@ export function createVercelAdminApp(): express.Express {
       const existing = await readLicensesBlob();
       const updated = [record, ...existing];
       await writeLicensesBlob(updated);
+      await appendAdminAuditLog({
+        action: 'issue',
+        actor: 'admin',
+        targetId: lid,
+        detail: `plan=${plan} days=${days ?? 'lifetime'}`,
+      });
       res.status(201).json({ record, token });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'صدور لایسنس انجام نشد.' });
@@ -720,6 +797,7 @@ export function createVercelAdminApp(): express.Express {
       if (!items.some((item) => item.lid === lid)) return res.status(404).json({ error: 'لایسنس یافت نشد.' });
       const updated = items.map((item) => (item.lid === lid ? { ...item, status: 'revoked' as const } : item));
       await writeLicensesBlob(updated);
+      await appendAdminAuditLog({ action: 'revoke', actor: 'admin', targetId: lid, detail: 'revoked' });
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'ابطال ممکن نشد.' });
@@ -733,6 +811,7 @@ export function createVercelAdminApp(): express.Express {
       if (!items.some((item) => item.lid === lid)) return res.status(404).json({ error: 'لایسنس یافت نشد.' });
       const updated = items.map((item) => (item.lid === lid ? { ...item, status: 'active' as const } : item));
       await writeLicensesBlob(updated);
+      await appendAdminAuditLog({ action: 'restore', actor: 'admin', targetId: lid, detail: 'restored' });
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'بازیابی ممکن نشد.' });
