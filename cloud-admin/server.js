@@ -104,7 +104,7 @@ async function requireAdmin(req, res, next) {
     const header = String(req.headers.authorization || '');
     const match = header.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      return res.status(401).json({ error: 'برای دسترسی باید ابتدا با حساب گوگل وارد شوید.' });
+      return res.status(401).json({ error: 'برای دسترسی باید ابتدا با رمز عبور وارد شوید.' });
     }
     const decoded = await auth.verifyIdToken(match[1], true);
     const email = String(decoded.email || '').toLowerCase();
@@ -136,7 +136,7 @@ app.get('/api/health', (_req, res) => {
     service: 'lead-radar-cloud-admin',
     projectId: PROJECT_ID,
     databaseId: DATABASE_ID,
-    authMode: 'firebase-google-signin',
+    authMode: 'firebase-email-password',
   });
 });
 

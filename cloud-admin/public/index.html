@@ -109,11 +109,13 @@
     import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
     import {
       getAuth,
-      GoogleAuthProvider,
       onAuthStateChanged,
-      signInWithPopup,
+      sendEmailVerification,
+      signInWithEmailAndPassword,
       signOut,
     } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+
+    const OWNER_EMAIL = 'adib49363@gmail.com';
 
     // Normalize 127.0.0.1 to localhost for Firebase Auth compatibility
     const standaloneUrl = new URL(window.location.href);
@@ -143,7 +145,6 @@
     };
 
     let firebaseAuth = null;
-    const googleProvider = new GoogleAuthProvider();
 
     function esc(v) {
       return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -194,20 +195,39 @@
       }
     }
 
-    async function doGoogleSignIn() {
+    async function doPasswordSignIn(e) {
+      e.preventDefault();
       state.error = '';
-      state.popupFallback = false;
-      render();
+      const pwd = String(new FormData(e.target).get('password') || '');
+      if (!pwd) {
+        state.error = 'رمز عبور را وارد کنید.';
+        render();
+        return;
+      }
       try {
-        await signInWithPopup(firebaseAuth, googleProvider);
-      } catch (e) {
-        const code = e?.code || '';
-        if (['auth/popup-blocked', 'auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/unauthorized-domain'].includes(code) || window.self !== window.top) {
-          state.popupFallback = true;
+        await signInWithEmailAndPassword(firebaseAuth, OWNER_EMAIL, pwd);
+      } catch (err) {
+        const code = err?.code || '';
+        if (code === 'auth/operation-not-allowed') {
+          state.error = 'ورود با Email/Password هنوز در Firebase Console فعال نشده است. آن را روشن کنید و یک کاربر برای ایمیل مالک بسازید.';
+        } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+          state.error = 'رمز عبور نادرست است یا هنوز کاربری برای ایمیل مالک در Firebase Auth ساخته نشده است.';
+        } else if (code === 'auth/too-many-requests') {
+          state.error = 'تلاش‌های ناموفق زیاد بوده؛ چند دقیقه صبر کنید و دوباره امتحان کنید.';
+        } else {
+          state.error = err?.message || 'ورود ناموفق بود.';
         }
-        state.error = code === 'auth/unauthorized-domain'
-          ? 'دامنه هنوز در Firebase Auth فعال نشده؛ چند ثانیه دیگر صفحه را رفرش کنید.'
-          : (e.message || 'ورود با گوگل ناموفق بود.');
+        render();
+      }
+    }
+
+    async function doSendVerification() {
+      if (!firebaseAuth?.currentUser) return;
+      try {
+        await sendEmailVerification(firebaseAuth.currentUser);
+        showToast('ایمیل تأیید ارسال شد؛ لینک داخل جیمیل را بزنید و صفحه را رفرش کنید.');
+      } catch (err) {
+        state.error = err?.message || 'ارسال ایمیل تأیید ناموفق بود.';
         render();
       }
     }
@@ -216,6 +236,7 @@
       await signOut(firebaseAuth);
       state.adminInfo = null;
       state.overview = null;
+      state.error = '';
       render();
     }
 
@@ -240,23 +261,29 @@
     }
 
     function renderLogin() {
-      const inIframe = window.self !== window.top;
+      const needsVerify = Boolean(state.user && !state.user.emailVerified);
       return `
         <div class="login-wrap">
           <div class="login-box">
             <div class="logo" style="margin:0 auto;">ر</div>
             <h1>پنل مدیریت رادار سرنخ</h1>
-            <div class="sub">میزبانی‌شده روی Google Cloud Run + Firestore</div>
-            <div class="note">
-              دیگر نیازی به رمز عبور دستی نیست. فقط با <b>حساب گوگل مالک</b> وارد شوید.
-            </div>
+            <div class="sub">ورود فقط با رمز عبور (Firebase Auth)</div>
             ${state.error ? `<div class="alert" role="alert">${esc(state.error)}</div>` : ''}
-            <button id="btn-google" class="btn btn-google">ورود با حساب گوگل</button>
-            ${(state.popupFallback || inIframe) ? `
-              <a class="btn btn-ghost" href="${esc(standaloneUrl.toString())}" target="_blank" rel="noopener noreferrer">
-                Open in Browser to Sign In
-              </a>` : ''}
-            ${state.user ? `<button id="btn-signout-login" class="btn btn-ghost">خروج از حساب (${esc(state.user.email)})</button>` : ''}
+            ${needsVerify ? `
+              <div class="note">
+                برای امنیت، ایمیل مالک هنوز تأیید نشده است. یک بار لینک تأیید را در جیمیل بزنید، سپس صفحه را رفرش کنید.
+              </div>
+              <button id="btn-verify-email" class="btn btn-primary" type="button">ارسال ایمیل تأیید</button>
+              <button id="btn-signout-login" class="btn btn-ghost" type="button">خروج</button>
+            ` : `
+              <form id="form-login" style="display:grid;gap:12px;text-align:right;">
+                <label>رمز عبور پنل مدیریت
+                  <input name="password" type="password" autocomplete="current-password" required autofocus placeholder="••••••••" dir="ltr" />
+                </label>
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;">ورود به پنل</button>
+              </form>
+              ${state.user ? `<button id="btn-signout-login" class="btn btn-ghost" type="button">خروج (${esc(state.user.email)})</button>` : ''}
+            `}
           </div>
         </div>
       `;
@@ -465,7 +492,8 @@
       }
       if (!state.user || !state.adminInfo) {
         appEl.innerHTML = renderLogin();
-        document.getElementById('btn-google')?.addEventListener('click', doGoogleSignIn);
+        document.getElementById('form-login')?.addEventListener('submit', doPasswordSignIn);
+        document.getElementById('btn-verify-email')?.addEventListener('click', doSendVerification);
         document.getElementById('btn-signout-login')?.addEventListener('click', doSignOut);
         return;
       }
