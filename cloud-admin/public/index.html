@@ -115,8 +115,6 @@
       signOut,
     } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
 
-    const OWNER_EMAIL = 'adib49363@gmail.com';
-
     // Normalize 127.0.0.1 to localhost for Firebase Auth compatibility
     const standaloneUrl = new URL(window.location.href);
     if (standaloneUrl.hostname === '127.0.0.1') {
@@ -198,20 +196,25 @@
     async function doPasswordSignIn(e) {
       e.preventDefault();
       state.error = '';
-      const pwd = String(new FormData(e.target).get('password') || '');
-      if (!pwd) {
-        state.error = 'رمز عبور را وارد کنید.';
+      const fd = new FormData(e.target);
+      const email = String(fd.get('email') || '').trim();
+      const pwd = String(fd.get('password') || '');
+      state.loginEmail = email;
+      if (!email || !pwd) {
+        state.error = 'لطفاً هم ایمیل و هم رمز عبور را وارد کنید.';
         render();
         return;
       }
       try {
-        await signInWithEmailAndPassword(firebaseAuth, OWNER_EMAIL, pwd);
+        await signInWithEmailAndPassword(firebaseAuth, email, pwd);
       } catch (err) {
         const code = err?.code || '';
         if (code === 'auth/operation-not-allowed') {
-          state.error = 'ورود با Email/Password هنوز در Firebase Console فعال نشده است. آن را روشن کنید و یک کاربر برای ایمیل مالک بسازید.';
+          state.error = 'ورود با Email/Password هنوز در Firebase Console فعال نشده است. آن را روشن کنید و کاربر مالک را بسازید.';
+        } else if (code === 'auth/invalid-email') {
+          state.error = 'فرمت ایمیل واردشده معتبر نیست.';
         } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-          state.error = 'رمز عبور نادرست است یا هنوز کاربری برای ایمیل مالک در Firebase Auth ساخته نشده است.';
+          state.error = 'ایمیل یا رمز عبور نادرست است (یا هنوز این کاربر در Firebase Auth ساخته نشده است).';
         } else if (code === 'auth/too-many-requests') {
           state.error = 'تلاش‌های ناموفق زیاد بوده؛ چند دقیقه صبر کنید و دوباره امتحان کنید.';
         } else {
@@ -267,18 +270,21 @@
           <div class="login-box">
             <div class="logo" style="margin:0 auto;">ر</div>
             <h1>پنل مدیریت رادار سرنخ</h1>
-            <div class="sub">ورود فقط با رمز عبور (Firebase Auth)</div>
+            <div class="sub">ورود با ایمیل و رمز عبور (Firebase Auth)</div>
             ${state.error ? `<div class="alert" role="alert">${esc(state.error)}</div>` : ''}
             ${needsVerify ? `
               <div class="note">
-                برای امنیت، ایمیل مالک هنوز تأیید نشده است. یک بار لینک تأیید را در جیمیل بزنید، سپس صفحه را رفرش کنید.
+                برای امنیت، ایمیل <b>${esc(state.user.email)}</b> هنوز تأیید نشده است. یک بار لینک تأیید را در جیمیل بزنید، سپس صفحه را رفرش کنید.
               </div>
               <button id="btn-verify-email" class="btn btn-primary" type="button">ارسال ایمیل تأیید</button>
               <button id="btn-signout-login" class="btn btn-ghost" type="button">خروج</button>
             ` : `
               <form id="form-login" style="display:grid;gap:12px;text-align:right;">
-                <label>رمز عبور پنل مدیریت
-                  <input name="password" type="password" autocomplete="current-password" required autofocus placeholder="••••••••" dir="ltr" />
+                <label>ایمیل
+                  <input name="email" type="email" autocomplete="username" required autofocus value="${esc(state.loginEmail || '')}" placeholder="you@example.com" dir="ltr" />
+                </label>
+                <label>رمز عبور
+                  <input name="password" type="password" autocomplete="current-password" required placeholder="••••••••" dir="ltr" />
                 </label>
                 <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;">ورود به پنل</button>
               </form>
