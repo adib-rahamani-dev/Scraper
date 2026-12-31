@@ -9,7 +9,7 @@ rules_version = '2';
 //
 // Access Matrix:
 // - Backend Express API uses firebase-admin SDK (bypasses rules after verifying Firebase ID tokens + admin email).
-// - Direct client Firestore access: strictly locked to single verified admin email (adib49363@gmail.com, email_verified == true).
+// - Direct client Firestore access: strictly locked to single verified admin email (rahmaniadib17@gmail.com, email_verified == true).
 // - audit_logs: admin can get/list/create only; update/delete always denied (immutable log).
 // - All other paths: default deny.
 
@@ -21,7 +21,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated()
-        && request.auth.token.email == 'adib49363@gmail.com'
+        && request.auth.token.email == 'rahmaniadib17@gmail.com'
         && request.auth.token.email_verified == true;
     }
 

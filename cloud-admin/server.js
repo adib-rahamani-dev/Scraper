@@ -15,7 +15,7 @@ const firebaseConfig = JSON.parse(
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || firebaseConfig.projectId;
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || 'lead-radar-admin-db';
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'adib49363@gmail.com').trim().toLowerCase();
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'rahmaniadib17@gmail.com').trim().toLowerCase();
 const PORT = Number(process.env.PORT || 8080);
 
 if (!getApps().length) {
