@@ -106,7 +106,7 @@ async function requireAdmin(req, res, next) {
     if (!match) {
       return res.status(401).json({ error: 'برای دسترسی باید ابتدا با رمز عبور وارد شوید.' });
     }
-    const decoded = await auth.verifyIdToken(match[1], true);
+    const decoded = await auth.verifyIdToken(match[1]);
     const email = String(decoded.email || '').toLowerCase();
     if (!decoded.email_verified || email !== ADMIN_EMAIL) {
       return res.status(403).json({
